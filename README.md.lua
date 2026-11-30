@@ -9577,7 +9577,7 @@ end
     end
 
     setStatus("Quest de boss // aguardando boss // farm ativo")
-    task.wait(10)stControl() then
+    task.wait(10)
                             -- Quest de boss não pode usar a fatia de 35s: a troca de pets + pulo já
                             -- consomem boa parte dela e o ciclo equipa/desequipa/volta a treinar se repetia.
                             local previousDeadline = questWorkDeadline
@@ -12554,17 +12554,6 @@ if not uiOk then
 end
 local uiElapsed = os.clock() - uiStart
 local totalElapsed = os.clock() - __arasakaBootStart
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
 local __system = Core and Core:GetSystemSnapshot()
 if __system then
      
