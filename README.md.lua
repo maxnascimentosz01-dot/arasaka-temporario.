@@ -9571,10 +9571,13 @@ end
                                 questRetryAfter = os.clock() + QUEST_RETRY_COOLDOWN
                             end
                             if reason == "unsupported" then blockedQuest = quest end
-                        elseif kind=="BOSS"and not getBossPart()then
-                            setStatus("Quest de boss // aguardando boss vivo // treino mantido")
-                            task.wait(.5)
-                        elseif acquireQuestControl() then
+                        elseif kind == "BOSS" and not getBossPart() then
+    if sessionOwnsFarm then
+        releaseQuestControl()
+    end
+
+    setStatus("Quest de boss // aguardando boss // farm ativo")
+    task.wait(10)stControl() then
                             -- Quest de boss não pode usar a fatia de 35s: a troca de pets + pulo já
                             -- consomem boa parte dela e o ciclo equipa/desequipa/volta a treinar se repetia.
                             local previousDeadline = questWorkDeadline
