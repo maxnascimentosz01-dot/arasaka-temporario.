@@ -6368,7 +6368,7 @@ local function MountBossDamageTeam(Core,p,report)
     local serial=0
     local lastGain={};local observed={}
     local paths={Forca={"Strength","Muscle"},Durabilidade={"Durability"},Agilidade={"Agility","Speed"}}
-    local function status(message)pcall(report,message)end
+    local function status(message)ctrl.LastStatus=message;pcall(report,message)end
     local function stats()
         local out={};local leaders=p:FindFirstChild("leaderstats")
         for key,names in pairs(paths)do for _,name in ipairs(names)do
@@ -6422,11 +6422,20 @@ local function MountBossDamageTeam(Core,p,report)
             if abort and abort()then return false end
             if removeAll or not present[pet]then event:FireServer("equipPet",pet)end
         end
-        return waitFor(function()
+        local function confirmed()
             local actual=equipped();if not actual or #actual~=#team then return false end
             for _,pet in ipairs(actual)do if not desired[pet]then return false end end
             return true
-        end,2,abort)
+        end
+        if waitFor(confirmed,2.5,abort)then return true end
+        if abort and abort()then return false end
+        -- Segunda tentativa: reenvia só o que faltou/sobrou (o servidor pode ter ignorado comandos em sequência).
+        local now=equipped()
+        if not now then return false end
+        local have={};for _,pet in ipairs(now)do have[pet]=true end
+        for _,pet in ipairs(now)do if not desired[pet]then event:FireServer("unequipPet",pet);task.wait(.1)end end
+        for _,pet in ipairs(team)do if not have[pet]then event:FireServer("equipPet",pet);task.wait(.1)end end
+        return waitFor(confirmed,3.5,abort)
     end
     local function auraAction(aura,abort)
         if not auraValue or not auraEvent then return aura==nil end
@@ -8976,8 +8985,11 @@ end
             local ok,result=pcall(QuestBossDamageTeam.Prepare,function()
                 return not Core:IsAlive()or not AUTO or token~=runToken or not quest.Parent
                     or not isQuestSelected(quest)or isComplete(quest)or BossPriorityNow()or not getBossPart()
-            end,{Force=true,UnequipBeforeJump=true})
+            end,{Force=true})
             if not ok then warn("[ARASAKA][QUEST BOSS TEAM]",result)end
+            if not(ok and result==true)then
+                warn("[ARASAKA][QUEST BOSS TEAM] falha ao preparar o time:",tostring(QuestBossDamageTeam.LastStatus))
+            end
             return ok and result==true
         end
         local function restoreQuestBossTeam()
@@ -9000,7 +9012,7 @@ end
                 if boss and root and hum and hum.Health > 0 then
                     bossMissingSince = nil
                     if not prepareQuestBossTeam(quest,token)then
-                        setStatus("Quest de boss // time de dano não confirmado // restaurando")
+                        setStatus("Quest de boss // time de dano não confirmado (" .. tostring(QuestBossDamageTeam and QuestBossDamageTeam.LastStatus or "?") .. ") // restaurando")
                         break
                     end
                     boss,bossObject=getBossPart()
