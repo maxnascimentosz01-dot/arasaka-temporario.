@@ -325,7 +325,7 @@ local TRANSLATIONS = {
         {"FARM FORCA", "STRENGTH FARM"},
         {"IGNORAR  ×", "IGNORE  ×"},
         {"KILL TODOS", "KILL ALL"},
-        {"MAIN FORÇA", "MAIN STRENGTH"},
+        {"MAX FORÇA", "MAX STRENGTH"},
         {"NENHUM PET", "NO PET"},
         {"P/ EVOLUIR", "TO EVOLVE"},
         {"PROCURANDO", "SEARCHING"},
@@ -1167,6 +1167,8 @@ function Core:EnsureFarmTrainingTool(targetPlayer)
     -- Sem ferramenta (ex.: logo após renascer) reequipa na hora; a espera de 5s fica só para "travado/montado".
     local belt = targetPlayer:FindFirstChild("treadmillInUse")
     local mountedNow = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStandingMount")==true
+    -- Treinando numa máquina: não mexe. Pulo/saída só em quest, boss e coleta (outros módulos).
+    if mountedNow then state.needEquip = false; return current, false end
     local immediate = (state.needEquip or (current == nil and not mountedNow)) and not (belt and belt.Value)
     if not state.hasStats then return current, false end
     if immediate then
@@ -1194,7 +1196,6 @@ function Core:EnsureFarmTrainingTool(targetPlayer)
     if not candidate or not candidate:IsA("Tool") then return current, false end
     local ok = pcall(function()
         humanoid.Sit = false
-        if humanoid.SeatPart or character:GetAttribute("MachineStandingMount")==true then humanoid.Jump=true end
         if candidate.Parent ~= character then humanoid:EquipTool(candidate) end
     end)
     return candidate.Parent == character and candidate or current, ok and candidate.Parent == character
@@ -6146,7 +6147,7 @@ end)()
     local btnFarmOpControlled = CriarBotaoFarmScroll(farmForcaScroll, "MODO CONTROLADO", 5)
     btnFarmOpControlled.Text = "MODO CONTROLADO: ON 🟢"
     btnFarmOpControlled.BackgroundColor3 = Color3.fromRGB(40, 160, 40)
-    local btnMainStrengthOp = CriarBotaoFarmScroll(farmForcaScroll, "MAIN FORÇA 💪", 6)
+    local btnMainStrengthOp = CriarBotaoFarmScroll(farmForcaScroll, "MAX FORÇA 💪", 6)
     CriarSeparadorFarm(farmBossScroll, "// FARM BOSS", 1)
     local btnFarm = CriarBotaoFarmScroll(farmBossScroll, "AUTO FARM BOSS ⚔️", 2)
     local btnBossConfig = CriarBotaoFarmScroll(farmBossScroll, "CONFIGURAR BOSSES ⚙️", 3)
@@ -6908,7 +6909,7 @@ end)()
             if mainStrengthOpActive then
                 mainStrengthOpActive = false
                 Core:StopWorker("Farms.MainStrengthOp")
-                btnMainStrengthOp.Text = "MAIN FORÇA: OFF 🔴"
+                btnMainStrengthOp.Text = "MAX FORÇA: OFF 🔴"
                 btnMainStrengthOp.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
             end
             farmOpActive = true
@@ -6917,13 +6918,142 @@ end)()
             startFarmOp()
         end
     end)
+Core.MaxLite=(function()
+	-- MODO LEVE do MAX FORÇA: liga junto com o MAX FORÇA e desfaz tudo ao desligar.
+	local cfg={
+		Disable3D=true,    -- desliga o render 3D (maior ganho; a tela do jogo fica preta). false = mantém a imagem
+		FpsCap=30,         -- limite de FPS (0 = não mexe). Os reps compensam o FPS baixo
+		LowQuality=true,   -- qualidade gráfica no mínimo
+		CutEffects=true,   -- partículas, trails, beams, luzes, pós-processamento, sombras, água
+		Mute=true,         -- áudio do jogo mudo
+		HideGameGui=false  -- esconde as telas do jogo (não mexe nas do painel Arasaka)
+	}
+	local RunSvc=game:GetService("RunService")
+	local LightingSvc=game:GetService("Lighting")
+	local OFF={ParticleEmitter=true,Trail=true,Beam=true,Fire=true,Smoke=true,Sparkles=true,
+		PointLight=true,SpotLight=true,SurfaceLight=true,
+		BlurEffect=true,BloomEffect=true,SunRaysEffect=true,ColorCorrectionEffect=true,DepthOfFieldEffect=true}
+	local M={Config=cfg,Active=false}
+	local saved,conns
+	local function reset()
+		saved={Enabled=setmetatable({},{__mode="k"}),Parts=setmetatable({},{__mode="k"}),
+			Guis=setmetatable({},{__mode="k"}),Props={}}
+		conns={}
+	end
+	reset()
+	local function setProp(inst,prop,value)
+		local ok,old=pcall(function()return inst[prop] end)
+		if not ok then return end
+		if pcall(function()inst[prop]=value end) then table.insert(saved.Props,{inst,prop,old}) end
+	end
+	local function kill(obj)
+		if OFF[obj.ClassName] then
+			if saved.Enabled[obj]==nil then saved.Enabled[obj]=obj.Enabled end
+			obj.Enabled=false
+		end
+	end
+	local function flatten(obj)
+		local char=game:GetService("Players").LocalPlayer.Character
+		if char and obj:IsDescendantOf(char) then return end
+		if obj:IsA("BasePart") then
+			if saved.Parts[obj]==nil then saved.Parts[obj]={obj.Material,obj.CastShadow,obj.Reflectance} end
+			obj.Material=Enum.Material.SmoothPlastic;obj.CastShadow=false;obj.Reflectance=0
+		elseif obj:IsA("Decal") or obj:IsA("Texture") then
+			if saved.Parts[obj]==nil then saved.Parts[obj]={obj.Transparency} end
+			obj.Transparency=1
+		end
+	end
+	local function sweep(alive)
+		local list=workspace:GetDescendants()
+		for i=1,#list do
+			if not alive() then return end
+			local obj=list[i]
+			if cfg.CutEffects then pcall(kill,obj) end
+			if not cfg.Disable3D then pcall(flatten,obj) end
+			if i%600==0 then RunSvc.Heartbeat:Wait() end
+		end
+	end
+	local function apply(alive)
+		if cfg.Disable3D then
+			if pcall(function()RunSvc:Set3dRenderingEnabled(false)end) then saved.R3D=true end
+		end
+		if cfg.FpsCap>0 and setfpscap then
+			saved.Fps=(getfpscap and getfpscap()) or 60
+			pcall(setfpscap,cfg.FpsCap)
+		end
+		if cfg.LowQuality then
+			local ok,rendering=pcall(function()return settings().Rendering end)
+			if ok and rendering then setProp(rendering,"QualityLevel",Enum.QualityLevel.Level01) end
+		end
+		if cfg.Mute then
+			local ok,ugs=pcall(function()return UserSettings():GetService("UserGameSettings") end)
+			if ok and ugs then setProp(ugs,"MasterVolume",0) end
+		end
+		if cfg.CutEffects then
+			setProp(LightingSvc,"GlobalShadows",false)
+			setProp(LightingSvc,"Technology",Enum.Technology.Compatibility)
+			local terrain=workspace:FindFirstChildOfClass("Terrain")
+			if terrain then
+				setProp(terrain,"Decoration",false);setProp(terrain,"WaterWaveSize",0)
+				setProp(terrain,"WaterWaveSpeed",0);setProp(terrain,"WaterReflectance",0)
+			end
+			for _,o in ipairs(LightingSvc:GetChildren()) do pcall(kill,o) end
+			local cam=workspace.CurrentCamera
+			if cam then for _,o in ipairs(cam:GetChildren()) do pcall(kill,o) end end
+			table.insert(conns,LightingSvc.ChildAdded:Connect(function(o)pcall(kill,o)end))
+			table.insert(conns,workspace.DescendantAdded:Connect(function(o)pcall(kill,o)end))
+		end
+		if cfg.HideGameGui then
+			local pg=game:GetService("Players").LocalPlayer:FindFirstChild("PlayerGui")
+			if pg then
+				for _,g in ipairs(pg:GetChildren()) do
+					if g:IsA("ScreenGui") and g.Enabled and not g.Name:find("Arasaka",1,true) then
+						saved.Guis[g]=true;g.Enabled=false
+					end
+				end
+			end
+		end
+		if cfg.CutEffects or not cfg.Disable3D then sweep(alive) end
+	end
+	local function restore()
+		for _,c in ipairs(conns) do pcall(function()c:Disconnect()end) end
+		for i=#saved.Props,1,-1 do
+			local p=saved.Props[i]
+			pcall(function()p[1][p[2]]=p[3]end)
+		end
+		for obj,was in pairs(saved.Enabled) do pcall(function()obj.Enabled=was end) end
+		for obj,s in pairs(saved.Parts) do
+			pcall(function()
+				if obj:IsA("BasePart") then obj.Material=s[1];obj.CastShadow=s[2];obj.Reflectance=s[3]
+				else obj.Transparency=s[1] end
+			end)
+		end
+		for g in pairs(saved.Guis) do pcall(function()g.Enabled=true end) end
+		if saved.Fps and setfpscap then pcall(setfpscap,saved.Fps) end
+		if saved.R3D then pcall(function()RunSvc:Set3dRenderingEnabled(true)end) end
+	end
+	function M.Start()
+		if Core:IsWorkerRunning("Farms.MaxLite") then return end
+		Core:StartWorker("Farms.MaxLite",function(isAlive)
+			local function alive() return isAlive() and mainStrengthOpActive end
+			reset();M.Active=true
+			local ok,err=pcall(function()
+				apply(alive)
+				while alive() do task.wait(.5) end
+			end)
+			restore();M.Active=false
+			if not ok then warn("[ARASAKA][MAXLITE]",err) end
+		end)
+	end
+	return M
+end)()
     local MainStrengthAdaptive=(function()
 -- Adaptive Fast Rep behavior from the supplied Strength (Auto) implementation.
 local A={}
 function A.New(now)
-    return{initialSendRate=300,maxSendRate=480,sendRate=300,maxBurst=24,Tokens=0,LastAt=now,
+    return{initialSendRate=390,maxSendRate=390,sendRate=390,maxBurst=64,Tokens=0,LastAt=now,
         pingLimit=350,resumePing=300,recoverySeconds=2,rampInterval=2,rampStep=25,
-        minAdaptiveRate=450,fineRampStep=2,backoffStep=4,learnedLimit=false,
+        minAdaptiveRate=390,fineRampStep=2,backoffStep=4,learnedLimit=false,
         lastPingSampleAt=now,lastPingSample=nil,lastPingRise=0,stableInterval=60,
         stableStep=2,stableSince=now,pingPaused=false,lastRampAt=now}
 end
@@ -6990,6 +7120,7 @@ return A
     startMainStrengthOp=function()
         if Core:IsWorkerRunning("Farms.MainStrengthOp")then return end
         resetMainStrengthController()
+        Core.MaxLite.Start()
         Core:StartWorker("Farms.MainStrengthOp",function(isAlive)
             local character
             local function canSend()
@@ -7022,13 +7153,13 @@ return A
                 btnFarmOp.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
             end
             btnMainStrengthOp:SetAttribute("FastRepEngine","StrengthAutoPing")
-            btnMainStrengthOp:SetAttribute("MaxRepsPerSecond",480)
-            btnMainStrengthOp.Text = "MAIN FORÇA: ON 🟢"
+            btnMainStrengthOp:SetAttribute("MaxRepsPerSecond",390)
+            btnMainStrengthOp.Text = "MAX FORÇA: ON 🟢"
             btnMainStrengthOp.BackgroundColor3 = Color3.fromRGB(40, 160, 40)
             startMainStrengthOp()
         else
             Core:StopWorker("Farms.MainStrengthOp")
-            btnMainStrengthOp.Text = "MAIN FORÇA: OFF 🔴"
+            btnMainStrengthOp.Text = "MAX FORÇA: OFF 🔴"
             btnMainStrengthOp.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
         end
     end)
@@ -8304,7 +8435,7 @@ end
                     elseif Core.QuestFarmPaused or Core.QuestAgilityTrainingPaused then farmMessage="Treino pausado para completar a quest."
                     elseif mainStrengthOpActive then
                         local ping=mainStrengthState.lastPing
-                        farmMessage=string.format("MAIN FORÇA // %s // %.0f reps/s // Ping: %s",
+                        farmMessage=string.format("MAX FORÇA // %s // %.0f reps/s // Ping: %s",
                             mainStrengthState.pingPaused and "aguardando ping estabilizar"or"treinando",
                             mainStrengthState.sendRate,ping and string.format("%.1f ms",ping)or"indisponível")
                     elseif customRebirthActive then farmMessage=customReady()
@@ -8560,7 +8691,7 @@ end
         for _, workerName in ipairs({
             "Farms.ConfigAutosave", "Farms.TargetRebirth", "Farms.CustomRebirth",
             "Farms.AutoReps", "Farms.AutoUnified", "Farms.TrainingWatchdog", "Farms.Overlord",
-            "Farms.FarmOp", "Farms.MainStrengthOp", "Farms.BossDamage", "Farms.BossPosition", "Farms.BossAttack", "Farms.BossSupervisor"
+            "Farms.FarmOp", "Farms.MainStrengthOp", "Farms.MaxLite", "Farms.BossDamage", "Farms.BossPosition", "Farms.BossAttack", "Farms.BossSupervisor"
         }) do
             Core:StopWorker(workerName)
         end
