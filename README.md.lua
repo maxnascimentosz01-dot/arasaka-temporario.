@@ -27,7 +27,7 @@ local Core = {
         memPauseHud = false,
     },
     MemAuditCounters = { noticesPoll = 0, shopQueries = 0, shopRebuilds = 0, watchedButtons = 0 },
-    Version = "SEMANA 4 DE NOVEMBRO",
+    Version = "Premium Plus 5G Pro Max Ultra Deluxe Edition",
     StartedAt = os.clock(),
 }
 local UI = { Name = "UI" }
@@ -1115,8 +1115,8 @@ function Core:SetBossInverted(owner, active)
     root.AssemblyAngularVelocity = Vector3.zero
 end
 
-Core.UnifiedRepScale = 0.5 -- velocidade dos reps do FORÇA + REBIRTH (1 = normal, 0.5 = metade)
-Core.RebirthTrainingConfig = {Rate = 300, MaxRate = 600, MaxBurst = 200, ToolInterval = 0.25, RebirthInterval = 6.25, RecoveryDelay = 5, RebirthRetry = 0.5}
+Core.RebirthTrainingConfig = {Rate = 300, MaxRate = 600, MaxBurst = 200, ToolInterval = 0.25, RebirthInterval = 6.25, RebirthPollInterval = 0.2, RecoveryDelay = 5}
+Core.RebirthTrainingRateCaps = Core.RebirthTrainingRateCaps or {}
 function Core:ObserveFarmProgress(targetPlayer)
     local character = targetPlayer.Character
     local stats = targetPlayer:FindFirstChild("leaderstats")
@@ -1155,8 +1155,9 @@ function Core:BeginFarmTraining(targetPlayer)
     local state = self:ObserveFarmProgress(targetPlayer)
     state.lastProgressAt, state.lastAttemptAt = os.clock(), os.clock()
 end
-function Core:EnsureFarmTrainingTool(targetPlayer)
-    if self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused then return nil, false end
+function Core:EnsureFarmTrainingTool(targetPlayer, owner)
+    local questOwns = owner == "PetSlotQuest" and self.HarvestActionBusy == true
+    if (self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused) and not questOwns then return nil, false end
     local state = self:ObserveFarmProgress(targetPlayer)
     local character = targetPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -1167,9 +1168,8 @@ function Core:EnsureFarmTrainingTool(targetPlayer)
     -- Sem ferramenta (ex.: logo após renascer) reequipa na hora; a espera de 5s fica só para "travado/montado".
     local belt = targetPlayer:FindFirstChild("treadmillInUse")
     local mountedNow = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStandingMount")==true
-    -- Treinando numa máquina: não mexe. Pulo/saída só em quest, boss e coleta (outros módulos).
-    if mountedNow then state.needEquip = false; return current, false end
-    local immediate = (state.needEquip or (current == nil and not mountedNow)) and not (belt and belt.Value)
+    local currentIsPunch = current and current.Name:lower() == "punch"
+    local immediate = (state.needEquip or (current == nil and not mountedNow) or currentIsPunch) and not (belt and belt.Value)
     if not state.hasStats then return current, false end
     if immediate then
         if now-state.lastAttemptAt < 0.25 then return current, false end
@@ -1194,8 +1194,8 @@ function Core:EnsureFarmTrainingTool(targetPlayer)
         end
     end
     if not candidate or not candidate:IsA("Tool") then return current, false end
+    if mountedNow then return current, false end
     local ok = pcall(function()
-        humanoid.Sit = false
         if candidate.Parent ~= character then humanoid:EquipTool(candidate) end
     end)
     return candidate.Parent == character and candidate or current, ok and candidate.Parent == character
@@ -1207,24 +1207,30 @@ Core:StartWorker("Farms.ProgressObserve", function(alive)
         task.wait(.25)
     end
 end)
-function Core:TrainRebirthStep(targetPlayer, requested, rateScale)
-    if self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused then return false end
+function Core:TrainRebirthStep(targetPlayer, requested, owner)
+    local questOwns = owner == "PetSlotQuest" and self.HarvestActionBusy == true
+    if (self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused) and not questOwns then return false end
     local character = targetPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if not humanoid or humanoid.Health <= 0 then return false end
     local now = os.clock()
     local config = self.RebirthTrainingConfig
+    local rateCap = config.MaxRate
+    for _, cap in pairs(self.RebirthTrainingRateCaps or {}) do
+        if type(cap) == "number" then rateCap = math.min(rateCap, math.clamp(cap, config.Rate, config.MaxRate)) end
+    end
     local state = self.RebirthTrainingState
     if not state or state.character ~= character then
         state = {character = character, tokens = 0, lastAt = now, lastToolAt = -math.huge}
         self.RebirthTrainingState = state
     end
-    local current = self:EnsureFarmTrainingTool(targetPlayer)
+    local current = self:EnsureFarmTrainingTool(targetPlayer, owner)
     local machine = targetPlayer:FindFirstChild("machineInUse")
     local belt = targetPlayer:FindFirstChild("treadmillInUse")
     local machineTarget = machine and machine.Value or humanoid.SeatPart
     local mounted = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStandingMount")==true or machineTarget ~= nil
     if belt and belt.Value then return true end
+    if not mounted and (not current or current.Name:lower() == "punch" or current.Parent ~= character) then return false end
     if not mounted and current and current.Name:lower() ~= "punch" and now-state.lastToolAt >= config.ToolInterval then
         state.lastToolAt = now
         pcall(function() current:Activate() end)
@@ -1241,13 +1247,14 @@ function Core:TrainRebirthStep(targetPlayer, requested, rateScale)
         if strength<state.lastStrength then
             state.stalls=0 -- força zerou por causa do rebirth: novo baseline, mantém a velocidade
         elseif strength>state.lastStrength or durability>state.lastDurability then
-            state.stalls=0;state.rate=math.min(config.MaxRate,state.rate*1.12)
+            state.stalls=0;state.rate=math.min(rateCap,state.rate*1.12)
         else state.stalls+=1 end
-        if state.stalls>=2 then state.rate=math.max(math.min(config.Rate,config.MaxRate),state.rate*.65);state.tokens=0 end
+        if state.stalls>=2 then state.rate=math.max(math.min(config.Rate,rateCap),state.rate*.65);state.tokens=0 end
         state.controlAt=now;state.lastStrength=strength;state.lastDurability=durability
     end
+    state.rate=math.min(state.rate,rateCap)
     -- One shared token budget for every caller; no stacking multiple farms.
-    state.tokens=math.min(config.MaxBurst,state.tokens+math.clamp(now-state.lastAt,0,.05)*state.rate*(rateScale or 1))
+    state.tokens=math.min(config.MaxBurst,state.tokens+math.clamp(now-state.lastAt,0,.05)*state.rate)
     state.lastAt = now
     local event = targetPlayer:FindFirstChild("muscleEvent")
     if not event or not event:IsA("RemoteEvent") then return false end
@@ -1273,32 +1280,35 @@ function Core:GetFarmRebirthProgress(targetPlayer)
     return amount >= required, required, rebirths, strength
 end
 function Core:RequestFarmRebirth(targetPlayer, remote, owner)
-    local harvestOwns=owner=="Harvest" and self.HarvestActionBusy==true
+    local harvestOwns=(owner=="Harvest" or owner=="PetSlotQuest") and self.HarvestActionBusy==true
     if not self:IsAlive() or self.QuestAgilityTrainingPaused or self.BossFarmPaused or self.BossReturnPending then return false end
     if self.QuestFarmPaused and not harvestOwns then return false end
-    if not remote then return false end
-    if not self:GetFarmRebirthProgress(targetPlayer) then return false end
+    if not remote or not self:GetFarmRebirthProgress(targetPlayer) then return false end
     local character=targetPlayer.Character
     local humanoid=character and character:FindFirstChildOfClass("Humanoid")
     if not humanoid or humanoid.Health<=0 then return false end
+
+    -- The server owns the cooldown. Poll its request endpoint briefly instead of
+    -- imposing another local 6.25-second delay after the server becomes ready.
     local environment=getgenv and getgenv()or _G
     local gate=environment.ArasakaSharedRebirthGate
-    if not gate or gate.core ~= self then
-        gate={busy=false,lastAt=gate and gate.lastAt or -math.huge,core=self}
+    if not gate or gate.core~=self then
+        gate={busy=false,lastAttemptAt=-math.huge,core=self}
         environment.ArasakaSharedRebirthGate=gate
     end
     local now=os.clock()
-    if gate.busy or now-gate.lastAt<6.25 then return false end
-    gate.busy=true;gate.lastAt=now
-    self.LastFarmRebirthAt=now;self.RebirthRequestBusy=true
+    local pollInterval=tonumber(self.RebirthTrainingConfig.RebirthPollInterval)or 0.2
+    if gate.busy or now-(gate.lastAttemptAt or -math.huge)<pollInterval then return false end
+
+    gate.busy=true
+    gate.lastAttemptAt=now
+    self.LastFarmRebirthAt=now
+    self.RebirthRequestBusy=true
     local ok,accepted=pcall(function()return remote:InvokeServer("rebirthRequest")end)
-    gate.busy=false;self.RebirthRequestBusy=false
-    if not (ok and accepted==true) then
-        gate.lastAt=os.clock()-6.25+(self.RebirthTrainingConfig.RebirthRetry or .5)
-    end
+    gate.busy=false
+    self.RebirthRequestBusy=false
     return ok and accepted==true
 end
-
 -- Target/Unified keep training while the server processes a rebirth.
 function Core:QueueFarmRebirth(targetPlayer, remote, stillActive)
     if self.ContinuousRebirthPending or not remote or not self:GetFarmRebirthProgress(targetPlayer) then return false end
@@ -1634,519 +1644,35 @@ end))
 local targetGui = player:WaitForChild("PlayerGui")
 ArasakaI18n:Start(targetGui)
 local function ArasakaLoadingScreen()
-    local function claimIntro()
-        return false
-    end
-    local parent=player:WaitForChild("PlayerGui")
-    for _,name in ipairs({"ArasakaSecureLoader","ArasakaLoadingScreen","ArasakaCinematic"}) do
-        local old=parent:FindFirstChild(name)
-        if old then old:Destroy() end
-    end
-    local loadingGui = Instance.new("ScreenGui")
-    loadingGui.AutoLocalize = false
-    loadingGui.Name = "ArasakaLoadingScreen"
-    loadingGui.IgnoreGuiInset = true
-    loadingGui.ResetOnSpawn = false
-    loadingGui.DisplayOrder = 2147483646
-    loadingGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    loadingGui.Parent = parent
-    task.delay(3,function()
-        if loadingGui.Parent then loadingGui:Destroy() end
-    end)
-    local loadingBg = Instance.new("Frame")
-    loadingBg.Size = UDim2.fromScale(1, 1)
-    loadingBg.BackgroundColor3 = Color3.fromRGB(4, 4, 4)
-    loadingBg.BorderSizePixel = 0
-    loadingBg.Parent = loadingGui
-    local loadingPanel = Instance.new("Frame")
-    loadingPanel.AnchorPoint = Vector2.new(.5, .5)
-    loadingPanel.Position = UDim2.fromScale(.5, .5)
-    loadingPanel.Size = UDim2.new(.8, 0, 0, 178)
-    loadingPanel.BackgroundTransparency = 1
-    loadingPanel.Parent = loadingBg
-    local loadingConstraint = Instance.new("UISizeConstraint")
-    loadingConstraint.MaxSize = Vector2.new(500, 200)
-    loadingConstraint.Parent = loadingPanel
-    local loadingLogo = Instance.new("ImageLabel")
-    loadingLogo.Size = UDim2.fromOffset(58, 58)
-    loadingLogo.AnchorPoint = Vector2.new(.5, 0)
-    loadingLogo.Position = UDim2.fromScale(.5, 0)
-    loadingLogo.BackgroundTransparency = 1
-    loadingLogo.Image = "rbxassetid://132397224962668"
-    loadingLogo.ScaleType = Enum.ScaleType.Fit
-    loadingLogo.Parent = loadingPanel
-    local loadingTitle = Instance.new("TextLabel")
-    loadingTitle.Position = UDim2.fromOffset(0, 61)
-    loadingTitle.Size = UDim2.new(1, 0, 0, 31)
-    loadingTitle.BackgroundTransparency = 1
-    loadingTitle.Text = "ARASAKA"
-    loadingTitle.Font = Enum.Font.GothamBlack
-    loadingTitle.TextSize = 27
-    loadingTitle.TextColor3 = Color3.fromRGB(247, 247, 247)
-    loadingTitle.Parent = loadingPanel
-    local loadingSub = Instance.new("TextLabel")
-    loadingSub.Position = UDim2.fromOffset(0, 95)
-    loadingSub.Size = UDim2.new(1, 0, 0, 22)
-    loadingSub.BackgroundTransparency = 1
-    loadingSub.Text = "INICIALIZANDO PAINEL DE CONTROLE"
-    loadingSub.Font = Enum.Font.GothamMedium
-    loadingSub.TextSize = 12
-    loadingSub.TextColor3 = Color3.fromRGB(186, 186, 186)
-    loadingSub.Parent = loadingPanel
-    local loadingTrack = Instance.new("Frame")
-    loadingTrack.Size = UDim2.new(1, 0, 0, 3)
-    loadingTrack.Position = UDim2.new(0, 0, 0, 132)
-    loadingTrack.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
-    loadingTrack.BorderSizePixel = 0
-    loadingTrack.Parent = loadingPanel
-    local loadingFill = Instance.new("Frame")
-    loadingFill.Size = UDim2.fromScale(0, 1)
-    loadingFill.BackgroundColor3 = Color3.fromRGB(221, 45, 55)
-    loadingFill.BorderSizePixel = 0
-    loadingFill.Parent = loadingTrack
-    local loadingStatus = Instance.new("TextLabel")
-    loadingStatus.Position = UDim2.fromOffset(0, 143)
-    loadingStatus.Size = UDim2.new(1, 0, 0, 23)
-    loadingStatus.BackgroundTransparency = 1
-    loadingStatus.Text = "VERIFICANDO SESSAO..."
-    loadingStatus.Font = Enum.Font.GothamMedium
-    loadingStatus.TextSize = 12
-    loadingStatus.TextColor3 = Color3.fromRGB(205, 205, 205)
-    loadingStatus.Parent = loadingPanel
-    TweenService:Create(loadingFill, TweenInfo.new(1.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        {Size = UDim2.fromScale(.62, 1)}):Play()
-    local showCinematic = claimIntro()
-    if not Core:IsAlive() then
-        loadingGui:Destroy()
-        return
-    end
-    if not showCinematic then
-        loadingStatus.Text = "CARREGANDO ARASAKA..."
-        local finishTween = TweenService:Create(loadingFill, TweenInfo.new(1.0, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-            {Size = UDim2.fromScale(1, 1)})
-        finishTween:Play()
-        task.delay(1.05,function()
-            if loadingGui.Parent then loadingGui:Destroy() end
-        end)
-        return
-    end
-    loadingGui:Destroy()
-    local function playIntro()
-local CONFIG = {
-    Duration = 26,
-    Title = "ARASAKA",
-    Subtitle = "VOCE ESTA NO CONTROLE",
-    ParticleCount = 480, 
-    OnComplete = function()
-    end,
-}
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local player = Players.LocalPlayer
-assert(player, "Execute este arquivo no cliente.")
-local parent = player:WaitForChild("PlayerGui")
-local old = parent:FindFirstChild("ArasakaCinematic")
-if old then old:Destroy() end
-local function make(class, props, target)
-    local item = Instance.new(class)
-    for key, value in pairs(props) do item[key] = value end
-    item.Parent = target
-    return item
-end
-local red = Color3.fromRGB(255, 0, 57)
-local white = Color3.fromRGB(245, 246, 255)
-local gui = make("ScreenGui", {AutoLocalize=false,Name="ArasakaCinematic", IgnoreGuiInset=true, ResetOnSpawn=false, DisplayOrder=2147483647, ZIndexBehavior=Enum.ZIndexBehavior.Sibling}, parent)
-local StarterGui=game:GetService("StarterGui")
-local backpackState
-local overlayRestored=false
-local overlayConnection
-local function restoreBackpack()
-    if overlayRestored then return end
-    overlayRestored=true
-    if overlayConnection then overlayConnection:Disconnect() end
-    if backpackState~=nil then
-        local saved=backpackState
-        pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack,saved) end)
-    end
-end
-local function hideBackpack()
-    pcall(function()
-        if backpackState==nil then backpackState=StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.Backpack) end
-        StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack,false)
-    end)
-end
-hideBackpack()
-local overlayTick=0
-local overlayDestroy=gui.Destroying:Connect(restoreBackpack)
-overlayConnection=RunService.Heartbeat:Connect(function(dt)
-    overlayTick=overlayTick+dt
-    if overlayTick>=.25 then overlayTick=0; hideBackpack() end
-end)
-task.delay(CONFIG.Duration+5,function()
-    if gui.Parent then gui:Destroy() end
-    restoreBackpack()
-end)
-local root = make("Frame", {Size=UDim2.fromScale(1,1), BackgroundColor3=Color3.fromRGB(3,3,8), BorderSizePixel=0}, gui)
-local blocker = make("TextButton", {Size=UDim2.fromScale(1,1), BackgroundTransparency=1, Text="", AutoButtonColor=false, ZIndex=1, Modal=true}, root)
-local center = make("Frame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.46), Size=UDim2.fromOffset(600,600), BackgroundTransparency=1, ZIndex=3}, root)
-local scale = make("UIScale", {Scale=1}, center)
-local halo = make("Frame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.5), Size=UDim2.fromOffset(270,270), BackgroundColor3=red, BackgroundTransparency=.96, BorderSizePixel=0}, center)
-make("UICorner", {CornerRadius=UDim.new(1,0)}, halo)
-local rings = {}
-for i=1,5 do
-    local diameter = 206 + i*9
-    local frame = make("Frame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.5), Size=UDim2.fromOffset(diameter,diameter), BackgroundTransparency=1}, center)
-    make("UICorner", {CornerRadius=UDim.new(1,0)}, frame)
-    local stroke = make("UIStroke", {Color=i==5 and red or white, Thickness=i==2 and 3 or 1, Transparency=i==2 and .05 or .65}, frame)
-    rings[i] = {frame,stroke,diameter}
-end
-local particles = {}
-local random = Random.new(37)
-for i=1,CONFIG.ParticleCount do
-    local size = random:NextNumber(1.5,7)
-    local dot = make("Frame", {AnchorPoint=Vector2.new(.5,.5), Size=UDim2.fromOffset(size,size*.5), BorderSizePixel=0, BackgroundColor3=i%4==0 and white or red, ZIndex=6}, center)
-    particles[i] = {dot=dot, angle=random:NextNumber(0,math.pi*2), radius=random:NextNumber(115,440), speed=random:NextNumber(.2,1.3), size=size, seed=random:NextNumber(0,10)}
-end
-local viewport = make("ViewportFrame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.38), Size=UDim2.fromScale(1,.68), BackgroundTransparency=1, ImageColor3=Color3.fromRGB(255,225,231), ImageTransparency=1, Ambient=Color3.fromRGB(160,95,110), LightColor=Color3.fromRGB(255,220,225), LightDirection=Vector3.new(.4,-.6,1), ZIndex=4}, root)
-local world = make("WorldModel", {}, viewport)
-local camera = make("Camera", {FieldOfView=32}, viewport)
-viewport.CurrentCamera=camera
-local alive = true
-local skin=Color3.fromRGB(198,166,132)
-local suit=Color3.fromRGB(17,20,27)
-local cyan=Color3.fromRGB(70,235,245)
-local function part(target,name,size,color,cf,material)
-    return make("Part",{Name=name,Size=size,Color=color,CFrame=cf or CFrame.new(),Material=material or Enum.Material.SmoothPlastic,Anchored=true,CanCollide=false,CanTouch=false,CanQuery=false,CastShadow=false,TopSurface=Enum.SurfaceType.Smooth,BottomSurface=Enum.SurfaceType.Smooth},target)
-end
-local avatar=make("Model",{Name="Saburo_Bacon_Engram"},world)
-part(avatar,"Suit",Vector3.new(2.3,2.4,1),suit,CFrame.new(0,-.1,0))
-part(avatar,"Shirt",Vector3.new(.78,1.7,.05),Color3.fromRGB(206,202,188),CFrame.new(0,.15,-.535))
-part(avatar,"Tie",Vector3.new(.2,1.4,.055),red,CFrame.new(0,.07,-.58))
-for _,side in ipairs({-1,1}) do
-    part(avatar,"Lapel",Vector3.new(.55,1.9,.07),Color3.fromRGB(29,31,40),CFrame.new(side*.62,.15,-.57)*CFrame.Angles(0,0,side*-.2))
-    part(avatar,"Collar",Vector3.new(.38,.42,.08),white,CFrame.new(side*.22,1,-.57)*CFrame.Angles(0,0,side*.35))
-end
-part(avatar,"Pin",Vector3.new(.15,.15,.07),red,CFrame.new(-.82,.75,-.64),Enum.Material.Neon)
-part(avatar,"Neck",Vector3.new(.65,.45,.7),skin,CFrame.new(0,1.15,0))
-local headRig=make("Model",{Name="AnimatedFace"},avatar)
-headRig.WorldPivot=CFrame.new()
-local head=part(headRig,"Head",Vector3.new(1.55,1.48,1.28),skin,CFrame.new())
-make("SpecialMesh",{MeshType=Enum.MeshType.Head,Scale=Vector3.new(1,1,1)},head)
-local mouth=part(headRig,"Mouth",Vector3.new(.46,.045,.025),Color3.fromRGB(70,41,37),CFrame.new(0,-.32,-.66))
-local brows={}
-for _,side in ipairs({-1,1}) do
-    part(headRig,"EyeWhite",Vector3.new(.31,.12,.025),Color3.fromRGB(221,207,183),CFrame.new(side*.32,.11,-.665))
-    part(headRig,"Pupil",Vector3.new(.065,.105,.03),Color3.fromRGB(26,16,15),CFrame.new(side*.31,.1,-.683))
-    brows[#brows+1]=part(headRig,"Brow",Vector3.new(.39,.055,.035),Color3.fromRGB(72,42,23),CFrame.new(side*.32,.26,-.68)*CFrame.Angles(0,0,side*.12))
-    for j=1,2 do
-        part(headRig,"AgeLine",Vector3.new(.26,.015,.015),Color3.fromRGB(138,106,82),CFrame.new(side*.35,-.015-j*.05,-.665)*CFrame.Angles(0,0,side*.09))
-    end
-    part(headRig,"Ear",Vector3.new(.17,.4,.25),skin,CFrame.new(side*.8,-.03,0))
-    part(headRig,"TempleImplant",Vector3.new(.09,.37,.05),Color3.fromRGB(77,83,92),CFrame.new(side*.64,.05,-.59))
-    part(headRig,"ImplantLight",Vector3.new(.025,.2,.025),red,CFrame.new(side*.65,.05,-.63),Enum.Material.Neon)
-end
-part(headRig,"Nose",Vector3.new(.16,.29,.17),Color3.fromRGB(189,153,117),CFrame.new(0,-.045,-.71))
-for j=1,3 do part(headRig,"ForeheadLine",Vector3.new(.63,.013,.017),Color3.fromRGB(149,115,87),CFrame.new(0,.35+j*.065,-.64)) end
-for i=1,9 do
-    local x=(i-5)*.174
-    for j=1,5 do
-        local z=-.5+(j-1)*.25
-        local y=.69+math.sin((j-1)/4*math.pi)*.16+math.cos(i*1.7+j)*.04
-        local hair=part(headRig,"BaconLock",Vector3.new(.23,.26,.4),i%3==0 and Color3.fromRGB(143,83,35) or Color3.fromRGB(94,47,22),CFrame.new(x+math.sin(j*1.1+i)*.045,y,z)*CFrame.Angles(.13*math.sin(j),0,.15*math.sin(i)))
-        make("SpecialMesh",{MeshType=Enum.MeshType.Sphere},hair)
-    end
-    if i%2==0 then
-        part(headRig,"Fringe",Vector3.new(.17,.36,.18),Color3.fromRGB(111,58,26),CFrame.new(x,.52,-.57)*CFrame.Angles(0,0,-.18))
-    end
-end
-for _,side in ipairs({-1,1}) do
-    part(headRig,"SilverTemple",Vector3.new(.12,.34,.5),Color3.fromRGB(142,137,126),CFrame.new(side*.73,.38,.05))
-end
-local lids={}
-for _,side in ipairs({-1,1}) do
-    lids[#lids+1]=part(headRig,"Eyelid",Vector3.new(.33,.13,.03),skin,CFrame.new(side*.32,.11,-.707))
-end
-local arms={}
-for _,side in ipairs({-1,1}) do
-    local arm=make("Model",{Name=side==1 and "RightGesture" or "LeftGesture"},avatar)
-    arm.WorldPivot=CFrame.new()
-    part(arm,"Sleeve",Vector3.new(.65,1.55,.7),suit,CFrame.new(0,-.72,0))
-    part(arm,"Cuff",Vector3.new(.61,.14,.65),white,CFrame.new(0,-1.5,0))
-    part(arm,"Hand",Vector3.new(.56,.52,.55),skin,CFrame.new(0,-1.83,0))
-    for j=1,3 do part(arm,"FingerLine",Vector3.new(.015,.27,.018),Color3.fromRGB(144,108,80),CFrame.new(-.2+j*.1,-1.86,-.282)) end
-    arms[#arms+1]={model=arm,side=side}
-end
-local scene=make("Model",{Name="CorporateStudio"},world)
-part(scene,"Backdrop",Vector3.new(25,18,.2),Color3.fromRGB(6,10,16),CFrame.new(0,3,3))
-for i=-6,6 do
-    part(scene,"WallRib",Vector3.new(.035,12,.05),i%2==0 and red or Color3.fromRGB(24,50,60),CFrame.new(i*1.2,2,2.84),Enum.Material.Neon)
-end
-part(scene,"Desk",Vector3.new(6,.18,2.3),Color3.fromRGB(22,24,30),CFrame.new(0,-1.65,-.8))
-part(scene,"DeskLight",Vector3.new(5.8,.025,.025),red,CFrame.new(0,-1.57,-1.96),Enum.Material.Neon)
-local tv=make("Frame",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.41),Size=UDim2.fromScale(.84,.68),BackgroundColor3=Color3.fromRGB(16,21,29),BorderSizePixel=0,ZIndex=4,Visible=false},root)
-make("UIStroke",{Color=Color3.fromRGB(83,104,118),Thickness=2,Transparency=.25},tv)
-make("UICorner",{CornerRadius=UDim.new(0,8)},tv)
-local screen=make("Frame",{Position=UDim2.fromScale(.012,.025),Size=UDim2.fromScale(.976,.94),BackgroundColor3=Color3.fromRGB(3,9,14),BorderSizePixel=0,ClipsDescendants=true},tv)
-viewport.Parent=screen
-viewport.AnchorPoint=Vector2.new(0,0)
-viewport.Position=UDim2.fromScale(0,0)
-viewport.Size=UDim2.fromScale(1,1)
-viewport.ZIndex=1
-viewport.Ambient=Color3.fromRGB(147,151,164)
-viewport.LightColor=Color3.fromRGB(255,220,189)
-viewport.ImageColor3=Color3.fromRGB(214,234,245)
-local function label(target,text,x,y,w,h,color,font)
-    return make("TextLabel",{Position=UDim2.fromScale(x,y),Size=UDim2.fromScale(w,h),BackgroundTransparency=1,Text=text,TextColor3=color or white,Font=font or Enum.Font.Code,TextScaled=true,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=7},target)
-end
-label(screen,"ARASAKA // NETWORK",.035,.04,.42,.035,white,Enum.Font.GothamBold)
-local live=label(screen,"LIVE  /  TOKYO",.74,.04,.23,.035,red)
-local lower=make("Frame",{Position=UDim2.fromScale(0,.76),Size=UDim2.fromScale(1,.24),BackgroundColor3=Color3.fromRGB(4,9,15),BackgroundTransparency=.16,BorderSizePixel=0,ZIndex=6},screen)
-make("Frame",{Size=UDim2.fromScale(.008,1),BackgroundColor3=red,BorderSizePixel=0},lower)
-label(lower,"SABURO ARASAKA",.035,.09,.6,.21,white,Enum.Font.GothamBold)
-label(lower,"BACON ENGRAM  //  RELIC ARCHIVE",.035,.34,.9,.15,cyan)
-local speech=label(lower,"",.035,.58,.93,.28,white)
-local scanlines={}
-for i=1,70 do
-    scanlines[i]=make("Frame",{Position=UDim2.fromScale(0,i/71),Size=UDim2.new(1,0,0,1),BackgroundColor3=Color3.fromRGB(0,0,0),BackgroundTransparency=.85,BorderSizePixel=0,ZIndex=4},screen)
-end
-local scan=make("Frame",{Size=UDim2.fromScale(1,.1),BackgroundColor3=cyan,BackgroundTransparency=.94,BorderSizePixel=0,ZIndex=5},screen)
-make("UIGradient",{Rotation=90,Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.5,.25),NumberSequenceKeypoint.new(1,1)})},scan)
-local glitches={}
-for i=1,9 do
-    glitches[i]=make("Frame",{Size=UDim2.fromScale(1,.004),BackgroundColor3=i%2==0 and cyan or red,BorderSizePixel=0,BackgroundTransparency=1,ZIndex=8},screen)
-end
-local diagnostic=label(root,"RELIC 2.0   /   NEURAL LINK",.08,.765,.65,.025,cyan)
-diagnostic.Visible=false
-local chipViewport=make("ViewportFrame",{Position=UDim2.fromScale(.81,.765),Size=UDim2.fromScale(.12,.12),BackgroundTransparency=1,Ambient=white,LightColor=white,LightDirection=Vector3.new(-1,-1,-1),ZIndex=10,Visible=false},root)
-local chipWorld=make("WorldModel",{},chipViewport)
-local chip=make("Model",{Name="RelicBiochip"},chipWorld)
-chip.WorldPivot=CFrame.new()
-part(chip,"Housing",Vector3.new(1.3,2,.15),Color3.fromRGB(25,32,40),CFrame.new())
-part(chip,"Core",Vector3.new(.64,.85,.04),Color3.fromRGB(13,18,25),CFrame.new(0,.18,-.1))
-for i=-2,2 do
-    part(chip,"Contact",Vector3.new(.13,.38,.04),Color3.fromRGB(229,176,79),CFrame.new(i*.23,-.82,-.1),Enum.Material.Metal)
-    part(chip,"Trace",Vector3.new(.018,1.1,.025),cyan,CFrame.new(i*.19,.12,-.12),Enum.Material.Neon)
-end
-part(chip,"RedCore",Vector3.new(.36,.36,.045),red,CFrame.new(0,.24,-.15),Enum.Material.Neon)
-local chipCamera=make("Camera",{FieldOfView=35,CFrame=CFrame.lookAt(Vector3.new(0,0,-5),Vector3.new())},chipViewport)
-chipViewport.CurrentCamera=chipCamera
-local dialogue={
-    {4.3,6.2,"A carne tem limites. A vontade, nao."},
-    {6.4,8.5,"Um imperio nao termina com uma vida."},
-    {8.7,10.9,"Minha memoria agora habita o Relic."},
-    {11.1,13,"O futuro pertence a Arasaka."},
-    {13.2,14.8,"Inicie a transferencia."},
-}
-local beams={}
-for i=1,18 do
-    local beam=make("Frame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(i/19,.5), Size=UDim2.fromScale(.008+(i%3)*.007,1.4), BackgroundColor3=red, BackgroundTransparency=1, BorderSizePixel=0, Rotation=(i%2==0 and 8 or -8), ZIndex=2}, root)
-    make("UIGradient", {Rotation=90, Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.45,.3),NumberSequenceKeypoint.new(.6,.1),NumberSequenceKeypoint.new(1,1)})}, beam)
-    beams[i]=beam
-end
-local top=make("Frame", {Size=UDim2.fromScale(1,.065), BackgroundColor3=Color3.new(), BorderSizePixel=0, ZIndex=8},root)
-local bottom=make("Frame", {Position=UDim2.fromScale(0,.935), Size=UDim2.fromScale(1,.065), BackgroundColor3=Color3.new(), BorderSizePixel=0, ZIndex=8},root)
-local title=make("TextLabel", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.82), Size=UDim2.fromScale(.65,.055), BackgroundTransparency=1, Text=CONFIG.Title, TextColor3=white, TextSize=38, Font=Enum.Font.GothamBlack, TextTransparency=1, ZIndex=9},root)
-make("UITextSizeConstraint", {MinTextSize=18, MaxTextSize=100},title)
-title.TextScaled=true
-local subtitle=make("TextLabel", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.865), Size=UDim2.fromScale(.65,.022), BackgroundTransparency=1, Text=CONFIG.Subtitle, TextScaled=true, TextColor3=red, TextSize=13, Font=Enum.Font.GothamMedium, TextTransparency=1, ZIndex=9},root)
-local track=make("Frame", {AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.904), Size=UDim2.fromScale(.32,.003), BackgroundColor3=Color3.fromRGB(40,20,30), BorderSizePixel=0, ZIndex=9},root)
-local fill=make("Frame", {Size=UDim2.fromScale(0,1), BackgroundColor3=red, BorderSizePixel=0, ZIndex=10},track)
-local status=make("TextLabel", {AnchorPoint=Vector2.new(.5,0), Position=UDim2.fromScale(.5,.916), Size=UDim2.fromScale(.8,.025), BackgroundTransparency=1, Text="", TextColor3=Color3.fromRGB(170,150,160), TextSize=10, Font=Enum.Font.Code, ZIndex=9},root)
-local flash=make("Frame", {Size=UDim2.fromScale(1,1), BackgroundColor3=white, BackgroundTransparency=1, BorderSizePixel=0, ZIndex=12},root)
-local skip=make("TextButton", {AnchorPoint=Vector2.new(1,0), Position=UDim2.new(1,-18,0,15), Size=UDim2.fromOffset(65,24), BackgroundTransparency=1, Text="PULAR >", TextColor3=Color3.fromRGB(150,130,140), TextSize=11, Font=Enum.Font.Code, ZIndex=15},root)
-local trails={}
-for i=1,80 do
-    local line=make("Frame", {AnchorPoint=Vector2.new(1,.5), BackgroundColor3=i%4==0 and white or red, BorderSizePixel=0, BackgroundTransparency=1, ZIndex=6},center)
-    make("UIGradient", {Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(1,.1)})},line)
-    trails[i]=line
-end
-local waves={}
-for i=1,4 do
-    local frame=make("Frame", {AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),BackgroundTransparency=1,ZIndex=5},center)
-    make("UICorner",{CornerRadius=UDim.new(1,0)},frame)
-    local stroke=make("UIStroke",{Thickness=2,Color=i%2==0 and white or red,Transparency=1},frame)
-    waves[i]={frame,stroke}
-end
-local arcs={}
-for i=1,72 do
-    arcs[i]=make("Frame",{AnchorPoint=Vector2.new(.5,.5),BackgroundColor3=i%3==0 and red or white,BorderSizePixel=0,BackgroundTransparency=1,ZIndex=7},center)
-end
-local vignette=make("Frame",{Position=UDim2.fromScale(0,.76),Size=UDim2.fromScale(1,.18),BackgroundColor3=Color3.fromRGB(3,3,8),BorderSizePixel=0,ZIndex=2},root)
-make("UIGradient",{Rotation=90,Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.45,.15),NumberSequenceKeypoint.new(1,0)})},vignette)
-local connection, skipConnection, destroyConnection
-local finishing=false
-local function cleanup(completed)
-    if not alive then return end
-    alive=false
-    if connection then connection:Disconnect() end
-    if skipConnection then skipConnection:Disconnect() end
-    if destroyConnection then destroyConnection:Disconnect() end
-    restoreBackpack()
-    if overlayDestroy then overlayDestroy:Disconnect() end
-    gui:Destroy()
-    if completed then task.spawn(function()
-        local ok, err=pcall(CONFIG.OnComplete)
-        if not ok then warn("Arasaka OnComplete: "..tostring(err)) end
-    end) end
-end
-skipConnection=skip.Activated:Connect(function() cleanup(true) end)
-destroyConnection=gui.Destroying:Connect(function() cleanup(false) end)
-local function finish()
-    if not alive or finishing then return end
-    finishing=true
-    if connection then connection:Disconnect() end
-    local info=TweenInfo.new(.8,Enum.EasingStyle.Quad,Enum.EasingDirection.Out)
-    for _,item in ipairs(gui:GetDescendants()) do
-        local goal={}
-        if item:IsA("GuiObject") then goal.BackgroundTransparency=1 end
-        if item:IsA("TextLabel") or item:IsA("TextButton") then goal.TextTransparency=1; goal.TextStrokeTransparency=1 end
-        if item:IsA("ViewportFrame") then goal.ImageTransparency=1 end
-        if item:IsA("UIStroke") then goal.Transparency=1 end
-        if next(goal) then TweenService:Create(item,info,goal):Play() end
-    end
-    task.delay(.85,function() cleanup(true) end)
-end
-local start=os.clock()
-local function clamp(n) return math.clamp(n,0,1) end
-local function animateFrame()
-    if not alive then return end
-    local t=os.clock()-start
-    local p=clamp(t/CONFIG.Duration)
-    local s=p*16
-    local size=root.AbsoluteSize
-    scale.Scale=math.max(.25,math.min(size.X/880,size.Y/720))
-    local transition=clamp((s-3.4)/1.1)
-    center.Visible=true
-    status.TextSize=math.clamp(size.Y*.013,10,30)
-    halo.BackgroundTransparency=clamp(.96-.025*math.sin(t*3)+transition*.04)
-    for i,ring in ipairs(rings) do
-        local diameter=ring[3]*(1+.025*math.sin(t*4+i)+transition*1.7)
-        ring[1].Size=UDim2.fromOffset(diameter,diameter)
-        ring[2].Transparency=clamp((i==2 and .05 or .65)+transition)
-    end
-    for index,part in ipairs(particles) do
-        local a=part.angle+t*part.speed*(1-transition*.65)
-        local burst=math.sin(clamp((s-3.3)/2)*math.pi)*170
-        local r=part.radius+math.sin(t*3+part.seed)*18+burst
-        local x,y=math.cos(a)*r,math.sin(a)*r*.84
-        if s>5 then
-            x=math.cos(a)*(r+65)
-            y=math.sin(a)*(r+65)*.84
-        end
-        part.dot.Position=UDim2.new(.5,x,.5,y)
-        part.dot.Rotation=math.deg(a)+t*70
-        part.dot.BackgroundTransparency=clamp(.08+.48*(1+math.sin(t*5+part.seed))/2)
-        if index<=#trails then
-            local trail=trails[index]
-            trail.Position=part.dot.Position
-            trail.Size=UDim2.fromOffset(10+part.size*3+burst*.12,math.max(1,part.size*.23))
-            trail.Rotation=math.deg(a)+90
-            trail.BackgroundTransparency=.5+part.dot.BackgroundTransparency*.4
-        end
-    end
-    for i,wave in ipairs(waves) do
-        local phase=(t*.36+i/4)%1
-        local diameter=220+phase*780
-        wave[1].Size=UDim2.fromOffset(diameter,diameter)
-        wave[2].Transparency=clamp(.45+phase*.55)
-    end
-    for i,line in ipairs(arcs) do
-        local group=math.floor((i-1)/24)
-        local segment=(i-1)%24
-        local base=t*(group%2==0 and .5 or -.4)+group*2.1
-        local a=base+segment*.045
-        local b=a+.045
-        local radius=127+group*13+math.sin(t*18+segment*2.7+group)*5
-        local nextRadius=127+group*13+math.sin(t*18+(segment+1)*2.7+group)*5
-        local x1,y1=math.cos(a)*radius,math.sin(a)*radius
-        local x2,y2=math.cos(b)*nextRadius,math.sin(b)*nextRadius
-        line.Position=UDim2.new(.5,(x1+x2)/2,.5,(y1+y2)/2)
-        line.Size=UDim2.fromOffset(math.sqrt((x2-x1)^2+(y2-y1)^2)+1,1.5)
-        line.Rotation=math.deg(math.atan2(y2-y1,x2-x1))
-        line.BackgroundTransparency=clamp(.1+transition)
-    end
-    local show=clamp((s-4.1)/1.1)
-    viewport.ImageTransparency=1-show
-    tv.Visible=s>3.3
-    diagnostic.Visible=s>3.3
-    chipViewport.Visible=s>3.3
-    local tvReveal=clamp((s-3.3)/.55)
-    tv.Size=UDim2.fromScale(.84,.68*math.max(.008,tvReveal))
-    local sentence=""
-    local talking=false
-    for _,entry in ipairs(dialogue) do
-        if s>=entry[1] and s<entry[2] then
-            local count=math.floor((s-entry[1])*CONFIG.Duration/16*32)
-            sentence=string.sub(entry[3],1,count)
-            talking=true
-            break
-        end
-    end
-    speech.Text=sentence
-    local nod=talking and math.sin(t*2.8)*.035 or math.sin(t*.8)*.018
-    headRig:PivotTo(CFrame.new(0,1.88+math.sin(t*1.6)*.018,0)*CFrame.Angles(nod,math.sin(t*.55)*.09,math.sin(t*.6)*.015))
-    local mouthOpen=talking and (.035+math.abs(math.sin(t*12))*math.abs(math.sin(t*5.7))*.115) or .035
-    mouth.Size=Vector3.new(.46,mouthOpen,.025)
-    local blink=t%4.3>4.13
-    for _,lid in ipairs(lids) do lid.Transparency=blink and 0 or 1 end
-    local gesture=math.sin(clamp((s-6.4)/2.4)*math.pi)
-    local order=math.sin(clamp((s-13.1)/1.7)*math.pi)
-    for _,arm in ipairs(arms) do
-        local raise=arm.side==1 and gesture or order*.8
-        arm.model:PivotTo(CFrame.new(arm.side*1.43,.75,0)*CFrame.Angles(-.23-raise*.9,0,arm.side*(.11+raise*.2)))
-    end
-    local aspect=math.max(.2,viewport.AbsoluteSize.X/math.max(1,viewport.AbsoluteSize.Y))
-    local visibleHeight=math.max(5.1-clamp((s-5)/8)*.5,4.4/aspect)
-    local distance=visibleHeight/(2*math.tan(math.rad(camera.FieldOfView/2)))
-    local focus=Vector3.new(0,1.22,0)
-    camera.CFrame=CFrame.lookAt(focus+Vector3.new(math.sin(t*.3)*.2,.04,-distance),focus)
-    chip:PivotTo(CFrame.Angles(.13,math.sin(t*.6)*.65,t*.12))
-    local interference=(s>3.3 and s<4.3) or (s>10.75 and s<11.15) or (s>14.2)
-    local gate=interference and math.sin(t*47)>.15
-    for i,line in ipairs(glitches) do
-        line.BackgroundTransparency=gate and (.55+(i%3)*.12) or 1
-        line.Position=UDim2.fromScale(math.sin(t*13+i)*.07,(i*.117+t*.3)%1)
-        line.Size=UDim2.fromScale(.5+((i*7)%5)*.1,.002+(i%3)*.005)
-    end
-    viewport.Position=UDim2.fromScale(gate and math.sin(t*71)*.004 or 0,0)
-    viewport.ImageColor3=gate and Color3.fromRGB(160,240,255) or Color3.fromRGB(223,234,244)
-    scan.Position=UDim2.fromScale(0,(t*.18)%1-.1)
-    live.Text=gate and "SIGNAL LOST" or "LIVE  /  TOKYO"
-    diagnostic.Text=s<11 and "RELIC 2.0  //  ENGRAM DETECTED" or s<14.2 and "RELIC 2.0  //  TRANSFER IN PROGRESS" or "RELIC 2.0  //  PERSONALITY CONSTRUCT ONLINE"
-    for i,beam in ipairs(beams) do
-        beam.BackgroundTransparency=1-show*(.035+.075*(1+math.sin(t*2+i))/2)
-        beam.Position=UDim2.fromScale(i/19+math.sin(t*.7+i)*.025,.5+math.sin(t+i)*.08)
-    end
-    root.BackgroundColor3=Color3.fromRGB(3+math.floor(show*22),3,8+math.floor(show*8))
-    local pulse=math.exp(-((s-3.8)/.13)^2)*.85+math.exp(-((s-7.2)/.12)^2)*.32
-    flash.BackgroundColor3=s<5 and white or red
-    flash.BackgroundTransparency=1-clamp(pulse)
-    local textFade=clamp((s-3.5)/1.2)
-    title.TextTransparency=1-textFade
-    subtitle.TextTransparency=1-textFade
-    fill.Size=UDim2.fromScale(p,1)
-    local message=s<4 and "LOCALIZANDO SINAL" or s<9 and "DECODIFICANDO ENGRAMA" or s<14 and "SINCRONIZANDO RELIC" or "CONSTRUTO ATIVO"
-    status.Text=string.format("%s  //  %03d%%",message,math.floor(p*100))
-    if t>=CONFIG.Duration-.85 then
-        fill.Size=UDim2.fromScale(1,1)
-        status.Text="CONSTRUTO ATIVO  //  100%"
-        finish()
-    end
-end
-connection=RunService.RenderStepped:Connect(function()
-    local ok,err=pcall(animateFrame)
-    if not ok then warn("[ARASAKA RELIC] Animacao interrompida: "..tostring(err)); cleanup(false) end
-end)
-        while alive and Core:IsAlive() do task.wait(.05) end
-        if alive then cleanup(false) end
-    end
-    local ok,err=pcall(playIntro)
-    if not ok then
-        local broken=parent:FindFirstChild("ArasakaCinematic")
-        if broken then broken:Destroy() end
-        warn("[ARASAKA RELIC] Falha na intro: "..tostring(err))
-    end
+	local parent=player:WaitForChild("PlayerGui")
+	local previous=parent:FindFirstChild("ArasakaChat_Gui")
+	for _,name in ipairs({"ArasakaSecureLoader","ArasakaLoadingScreen","ArasakaCinematic"}) do
+		local old=parent:FindFirstChild(name)
+		if old then old:Destroy() end
+	end
+	local gui=Instance.new("ScreenGui")
+	gui.Name="ArasakaLoadingScreen";gui.IgnoreGuiInset=true;gui.ResetOnSpawn=false
+	gui.DisplayOrder=2147483646;gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling;gui.Parent=parent
+	local bg=Instance.new("Frame");bg.Name="BlackBackground";bg.Size=UDim2.fromScale(1,1)
+	bg.BackgroundColor3=Color3.new(0,0,0);bg.BorderSizePixel=0;bg.Parent=gui
+	local logo=Instance.new("ImageLabel");logo.Name="ArasakaLogo"
+	logo.AnchorPoint=Vector2.new(.5,.5);logo.Position=UDim2.fromScale(.5,.5)
+	logo.Size=UDim2.fromScale(.68,.68);logo.BackgroundTransparency=1
+	logo.Image="rbxassetid://94136960589083";logo.ScaleType=Enum.ScaleType.Fit;logo.Parent=bg
+	local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(760,760);limit.Parent=logo
+	task.spawn(function()
+		local deadline=os.clock()+60
+		repeat
+			task.wait(.1)
+			local current=parent:FindFirstChild("ArasakaChat_Gui")
+			if current and current~=previous then
+				task.wait(.35)
+				if gui.Parent then gui:Destroy() end
+				return
+			end
+		until not Core:IsAlive() or os.clock()>=deadline
+		if gui.Parent then gui:Destroy() end
+	end)
 end
 do
     local ok, err = pcall(ArasakaLoadingScreen)
@@ -5853,6 +5379,37 @@ end)()
     local customRebirthActive = false
     local targetRebirthValue = 0
     local targetRebirthActive = false
+	local farmJumpGuardConnections={}
+	local function farmJumpMustBeBlocked()
+		local farming=targetRebirthActive or customRebirthActive or autoRepsActive or autoUnifiedFarmActive or farmOpActive or mainStrengthOpActive
+		if not farming then return false end
+		local travelAllowed=autoFarmActive or Core.QuestFarmPaused or Core.QuestAgilityTrainingPaused or Core.HarvestActionBusy or Core.HarvestBossBusy or Core.MasteryTravelling or Core.MasteryReturning or Core.PortalTravelInProgress
+		return not travelAllowed
+	end
+	local function bindFarmJumpGuard(character)
+		for _,connection in ipairs(farmJumpGuardConnections) do pcall(function() connection:Disconnect() end) end
+		table.clear(farmJumpGuardConnections)
+		local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid then return end
+		local function suppressJump()
+			if not farmJumpMustBeBlocked() then return end
+			humanoid.Jump=false
+			if humanoid:GetState()==Enum.HumanoidStateType.Jumping then
+				pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Running) end)
+			end
+		end
+		table.insert(farmJumpGuardConnections,humanoid:GetPropertyChangedSignal("Jump"):Connect(suppressJump))
+		table.insert(farmJumpGuardConnections,humanoid.StateChanged:Connect(function(_,state)
+			if state==Enum.HumanoidStateType.Jumping then suppressJump() end
+		end))
+	end
+	bindFarmJumpGuard(player.Character)
+	local farmJumpCharacterConnection=player.CharacterAdded:Connect(function(character) task.defer(bindFarmJumpGuard,character) end)
+	Core:AddCleanup("FarmJumpGuard",function()
+		farmJumpCharacterConnection:Disconnect()
+		for _,connection in ipairs(farmJumpGuardConnections) do pcall(function() connection:Disconnect() end) end
+		table.clear(farmJumpGuardConnections)
+	end)
     local targetRebirthButton
     local startTargetRebirthWorker
     local startCustomRebirthWorker
@@ -6531,6 +6088,8 @@ end)()
             Core:StopWorker("Farms.AutoUnified")
             return
         end
+        Core.RebirthTrainingRateCaps = Core.RebirthTrainingRateCaps or {}
+        Core.RebirthTrainingRateCaps.AutoUnified = 400
         Core:StartWorker("Farms.AutoUnified", function(isAlive)
             Core:BeginFarmTraining(player)
             local lastRebirthTime = 0
@@ -6538,7 +6097,7 @@ end)()
                 local event = getMuscleEvent()
                 local rebirthRemote = getRebirthRemote()
                 if event then
-                    Core:TrainRebirthStep(player, 4, Core.UnifiedRepScale)
+                    Core:TrainRebirthStep(player, 4)
                     if rebirthRemote and Core:GetFarmRebirthProgress(player) and (tick() - lastRebirthTime >= 0.25) then
                         Core:QueueFarmRebirth(player, rebirthRemote, function() return isAlive() and autoUnifiedFarmActive end)
                         lastRebirthTime = tick()
@@ -6548,6 +6107,7 @@ end)()
                     task.wait(0.05)
                 end
             end
+            if Core.RebirthTrainingRateCaps then Core.RebirthTrainingRateCaps.AutoUnified = nil end
         end)
     end
     btnUnifiedFarm.Activated:Connect(function()
@@ -6555,7 +6115,10 @@ end)()
         autoUnifiedFarmActive = not autoUnifiedFarmActive
         btnUnifiedFarm.Text = "FORÇA + REBIRTH: " .. (autoUnifiedFarmActive and "ON 🟢" or "OFF 🔴")
         btnUnifiedFarm.BackgroundColor3 = autoUnifiedFarmActive and Color3.fromRGB(40, 160, 40) or Color3.fromRGB(180, 30, 30)
-        if autoUnifiedFarmActive then startUnifiedFarmWorker() else Core:StopWorker("Farms.AutoUnified") end
+        if autoUnifiedFarmActive then startUnifiedFarmWorker() else
+            Core:StopWorker("Farms.AutoUnified")
+            if Core.RebirthTrainingRateCaps then Core.RebirthTrainingRateCaps.AutoUnified = nil end
+        end
         refreshTrainingWatchdog()
     end)
     ;(function()
@@ -6918,142 +6481,13 @@ end)()
             startFarmOp()
         end
     end)
-Core.MaxLite=(function()
-	-- MODO LEVE do MAX FORÇA: liga junto com o MAX FORÇA e desfaz tudo ao desligar.
-	local cfg={
-		Disable3D=true,    -- desliga o render 3D (maior ganho; a tela do jogo fica preta). false = mantém a imagem
-		FpsCap=30,         -- limite de FPS (0 = não mexe). Os reps compensam o FPS baixo
-		LowQuality=true,   -- qualidade gráfica no mínimo
-		CutEffects=true,   -- partículas, trails, beams, luzes, pós-processamento, sombras, água
-		Mute=true,         -- áudio do jogo mudo
-		HideGameGui=false  -- esconde as telas do jogo (não mexe nas do painel Arasaka)
-	}
-	local RunSvc=game:GetService("RunService")
-	local LightingSvc=game:GetService("Lighting")
-	local OFF={ParticleEmitter=true,Trail=true,Beam=true,Fire=true,Smoke=true,Sparkles=true,
-		PointLight=true,SpotLight=true,SurfaceLight=true,
-		BlurEffect=true,BloomEffect=true,SunRaysEffect=true,ColorCorrectionEffect=true,DepthOfFieldEffect=true}
-	local M={Config=cfg,Active=false}
-	local saved,conns
-	local function reset()
-		saved={Enabled=setmetatable({},{__mode="k"}),Parts=setmetatable({},{__mode="k"}),
-			Guis=setmetatable({},{__mode="k"}),Props={}}
-		conns={}
-	end
-	reset()
-	local function setProp(inst,prop,value)
-		local ok,old=pcall(function()return inst[prop] end)
-		if not ok then return end
-		if pcall(function()inst[prop]=value end) then table.insert(saved.Props,{inst,prop,old}) end
-	end
-	local function kill(obj)
-		if OFF[obj.ClassName] then
-			if saved.Enabled[obj]==nil then saved.Enabled[obj]=obj.Enabled end
-			obj.Enabled=false
-		end
-	end
-	local function flatten(obj)
-		local char=game:GetService("Players").LocalPlayer.Character
-		if char and obj:IsDescendantOf(char) then return end
-		if obj:IsA("BasePart") then
-			if saved.Parts[obj]==nil then saved.Parts[obj]={obj.Material,obj.CastShadow,obj.Reflectance} end
-			obj.Material=Enum.Material.SmoothPlastic;obj.CastShadow=false;obj.Reflectance=0
-		elseif obj:IsA("Decal") or obj:IsA("Texture") then
-			if saved.Parts[obj]==nil then saved.Parts[obj]={obj.Transparency} end
-			obj.Transparency=1
-		end
-	end
-	local function sweep(alive)
-		local list=workspace:GetDescendants()
-		for i=1,#list do
-			if not alive() then return end
-			local obj=list[i]
-			if cfg.CutEffects then pcall(kill,obj) end
-			if not cfg.Disable3D then pcall(flatten,obj) end
-			if i%600==0 then RunSvc.Heartbeat:Wait() end
-		end
-	end
-	local function apply(alive)
-		if cfg.Disable3D then
-			if pcall(function()RunSvc:Set3dRenderingEnabled(false)end) then saved.R3D=true end
-		end
-		if cfg.FpsCap>0 and setfpscap then
-			saved.Fps=(getfpscap and getfpscap()) or 60
-			pcall(setfpscap,cfg.FpsCap)
-		end
-		if cfg.LowQuality then
-			local ok,rendering=pcall(function()return settings().Rendering end)
-			if ok and rendering then setProp(rendering,"QualityLevel",Enum.QualityLevel.Level01) end
-		end
-		if cfg.Mute then
-			local ok,ugs=pcall(function()return UserSettings():GetService("UserGameSettings") end)
-			if ok and ugs then setProp(ugs,"MasterVolume",0) end
-		end
-		if cfg.CutEffects then
-			setProp(LightingSvc,"GlobalShadows",false)
-			setProp(LightingSvc,"Technology",Enum.Technology.Compatibility)
-			local terrain=workspace:FindFirstChildOfClass("Terrain")
-			if terrain then
-				setProp(terrain,"Decoration",false);setProp(terrain,"WaterWaveSize",0)
-				setProp(terrain,"WaterWaveSpeed",0);setProp(terrain,"WaterReflectance",0)
-			end
-			for _,o in ipairs(LightingSvc:GetChildren()) do pcall(kill,o) end
-			local cam=workspace.CurrentCamera
-			if cam then for _,o in ipairs(cam:GetChildren()) do pcall(kill,o) end end
-			table.insert(conns,LightingSvc.ChildAdded:Connect(function(o)pcall(kill,o)end))
-			table.insert(conns,workspace.DescendantAdded:Connect(function(o)pcall(kill,o)end))
-		end
-		if cfg.HideGameGui then
-			local pg=game:GetService("Players").LocalPlayer:FindFirstChild("PlayerGui")
-			if pg then
-				for _,g in ipairs(pg:GetChildren()) do
-					if g:IsA("ScreenGui") and g.Enabled and not g.Name:find("Arasaka",1,true) then
-						saved.Guis[g]=true;g.Enabled=false
-					end
-				end
-			end
-		end
-		if cfg.CutEffects or not cfg.Disable3D then sweep(alive) end
-	end
-	local function restore()
-		for _,c in ipairs(conns) do pcall(function()c:Disconnect()end) end
-		for i=#saved.Props,1,-1 do
-			local p=saved.Props[i]
-			pcall(function()p[1][p[2]]=p[3]end)
-		end
-		for obj,was in pairs(saved.Enabled) do pcall(function()obj.Enabled=was end) end
-		for obj,s in pairs(saved.Parts) do
-			pcall(function()
-				if obj:IsA("BasePart") then obj.Material=s[1];obj.CastShadow=s[2];obj.Reflectance=s[3]
-				else obj.Transparency=s[1] end
-			end)
-		end
-		for g in pairs(saved.Guis) do pcall(function()g.Enabled=true end) end
-		if saved.Fps and setfpscap then pcall(setfpscap,saved.Fps) end
-		if saved.R3D then pcall(function()RunSvc:Set3dRenderingEnabled(true)end) end
-	end
-	function M.Start()
-		if Core:IsWorkerRunning("Farms.MaxLite") then return end
-		Core:StartWorker("Farms.MaxLite",function(isAlive)
-			local function alive() return isAlive() and mainStrengthOpActive end
-			reset();M.Active=true
-			local ok,err=pcall(function()
-				apply(alive)
-				while alive() do task.wait(.5) end
-			end)
-			restore();M.Active=false
-			if not ok then warn("[ARASAKA][MAXLITE]",err) end
-		end)
-	end
-	return M
-end)()
     local MainStrengthAdaptive=(function()
 -- Adaptive Fast Rep behavior from the supplied Strength (Auto) implementation.
 local A={}
 function A.New(now)
-    return{initialSendRate=390,maxSendRate=390,sendRate=390,maxBurst=64,Tokens=0,LastAt=now,
+    return{initialSendRate=300,maxSendRate=480,sendRate=300,maxBurst=24,Tokens=0,LastAt=now,
         pingLimit=350,resumePing=300,recoverySeconds=2,rampInterval=2,rampStep=25,
-        minAdaptiveRate=390,fineRampStep=2,backoffStep=4,learnedLimit=false,
+        minAdaptiveRate=450,fineRampStep=2,backoffStep=4,learnedLimit=false,
         lastPingSampleAt=now,lastPingSample=nil,lastPingRise=0,stableInterval=60,
         stableStep=2,stableSince=now,pingPaused=false,lastRampAt=now}
 end
@@ -7120,7 +6554,6 @@ return A
     startMainStrengthOp=function()
         if Core:IsWorkerRunning("Farms.MainStrengthOp")then return end
         resetMainStrengthController()
-        Core.MaxLite.Start()
         Core:StartWorker("Farms.MainStrengthOp",function(isAlive)
             local character
             local function canSend()
@@ -7153,7 +6586,7 @@ return A
                 btnFarmOp.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
             end
             btnMainStrengthOp:SetAttribute("FastRepEngine","StrengthAutoPing")
-            btnMainStrengthOp:SetAttribute("MaxRepsPerSecond",390)
+            btnMainStrengthOp:SetAttribute("MaxRepsPerSecond",480)
             btnMainStrengthOp.Text = "MAX FORÇA: ON 🟢"
             btnMainStrengthOp.BackgroundColor3 = Color3.fromRGB(40, 160, 40)
             startMainStrengthOp()
@@ -7304,14 +6737,17 @@ local function MountBossDamageTeam(Core,p,report)
     local function switchDamagePets(team,abort,removeAll)
         local desired={};for _,pet in ipairs(team)do if not owned(pet,pets)then return false end;desired[pet]=true end
         local current=equipped();if not current then return false end
-        local present={};for _,pet in ipairs(current)do present[pet]=true end
+        -- Wait for each removal before asking the server to fill the freed slot.
         for _,pet in ipairs(current)do
             if abort and abort()then return false end
-            if removeAll or not desired[pet]then event:FireServer("unequipPet",pet)end
+            if removeAll or not desired[pet]then
+                if not petAction(pet,false,abort)then return false end
+            end
         end
         for _,pet in ipairs(team)do
             if abort and abort()then return false end
-            if removeAll or not present[pet]then event:FireServer("equipPet",pet)end
+            local actual=equipped();if not actual then return false end
+            if not has(actual,pet)and not petAction(pet,true,abort)then return false end
         end
         return waitFor(function()
             local actual=equipped();if not actual or #actual~=#team then return false end
@@ -7372,38 +6808,78 @@ local function MountBossDamageTeam(Core,p,report)
         if tool and tool:IsA("Tool")then return "Ferramenta",nil,nil,tool end
         return "Local",nil,nil,nil
     end
-    function ctrl.Prepare(abort,options)
-        if not refreshDependencies()then status("Aguardando os dados de pets do jogo; nova tentativa automática.");return false end
-        Core:StopWorker("Farms.BossTeam.Verify");serial+=1
-        if ctrl.Snapshot then return ctrl.Ready end
-        local char=p.Character;local hum=char and char:FindFirstChildOfClass("Humanoid");local root=char and char:FindFirstChild("HumanoidRootPart")
-        local old=equipped();if not root or not hum or hum.Health<=0 or not old then status("Não foi possível salvar o time anterior.");return false end
-        local team=best(pets,capacity());local aura=best(auras,1)[1]
-        if #team==0 then team=old;status("Sem pet com bônus de boss; mantendo o time atual.")end
-        local required={};for key,at in pairs(lastGain)do if os.clock()-at<=5 then required[key]=true end end
-        local kind,machine,treadmill,tool=trainingSource(root,hum)
-        ctrl.Snapshot={pets=old,aura=auraValue and auraValue.Value or nil,position=root.CFrame,machine=machine,treadmill=treadmill,
-            trainingReturn=Core:CaptureTrainingReturn(p),
-            trainingKind=kind,tool=tool,toolName=tool and tool.Name or nil,wasTraining=next(required)~=nil,stats=required}
-        ctrl.Ready=false
-        status("Pulando antes de equipar o time de dano...")
-        hum.Jump=true;hum.Sit=false;hum:ChangeState(Enum.HumanoidStateType.Jumping);hum:UnequipTools()
-        task.wait(.18);if abort and abort()then return false end
-        if kind=="Esteira"then
-            root.CFrame=root.CFrame+Vector3.new(12,12,0);root.AssemblyLinearVelocity=Vector3.zero
-        end
-        if not waitFor(function()
-            local mount=p:FindFirstChild("machineInUse");local belt=p:FindFirstChild("treadmillInUse")
-            return hum.SeatPart==nil and char:GetAttribute("MachineStandingMount")~=true
-                and char:GetAttribute("MachineScaleFrozen")~=true and(not mount or mount.Value==nil)and(not belt or belt.Value==nil)
-        end,3,abort)then status("Aguardando sair da máquina ou esteira antes de ir ao boss.");return false end
-        if not switchDamagePets(team,abort,options and options.UnequipBeforeJump)then
-            status("O jogo ainda não confirmou o time de dano completo.");return false
-        end
-        if aura and not auraAction(aura,abort)then status("Aura de dano não confirmada.");return false end
+    local function performPrepare(abort,options)
         if abort and abort()then return false end
-        ctrl.Ready=true;status("Time de dano confirmado // "..#team.." pets // retorno: "..kind)
+        if not refreshDependencies()then status("Aguardando os dados de pets do jogo; nova tentativa automática.");return false end
+        if ctrl.Ready and ctrl.Snapshot then return true end
+        local char=p.Character;local hum=char and char:FindFirstChildOfClass("Humanoid");local root=char and char:FindFirstChild("HumanoidRootPart")
+        if not root or not hum or hum.Health<=0 then status("Aguardando personagem para preparar o boss.");return false end
+        -- Preserve the original return context across retries; do not recapture a partial damage team.
+        if not ctrl.Snapshot then
+            local old=equipped()
+            if not old then status("Aguardando confirmação do time atual.");return false end
+            Core:StopWorker("Farms.BossTeam.Verify");serial+=1
+            local required={};for key,at in pairs(lastGain)do if os.clock()-at<=5 then required[key]=true end end
+            local kind,machine,treadmill,tool=trainingSource(root,hum)
+            ctrl.Snapshot={pets=old,aura=auraValue and auraValue.Value or nil,position=root.CFrame,machine=machine,treadmill=treadmill,
+                trainingReturn=Core:CaptureTrainingReturn(p),trainingKind=kind,tool=tool,toolName=tool and tool.Name or nil,
+                wasTraining=next(required)~=nil,stats=required}
+            ctrl.Ready=false
+        end
+        local saved=ctrl.Snapshot
+        if saved.prepareCharacter~=char then saved.prepareCharacter=char;saved.detached=false;saved.jumpStarted=false end
+        if not saved.detached then
+            if not saved.jumpStarted then
+                saved.jumpStarted=true
+                status("Saindo do treino antes de preparar o time de dano...")
+                hum.Jump=true;hum.Sit=false;hum:ChangeState(Enum.HumanoidStateType.Jumping);hum:UnequipTools()
+                task.wait(.18);if abort and abort()then return false end
+                if saved.trainingKind=="Esteira"then
+                    root.CFrame=root.CFrame+Vector3.new(12,12,0);root.AssemblyLinearVelocity=Vector3.zero
+                end
+            end
+            if not waitFor(function()
+                if p.Character~=char or hum.Health<=0 then return false end
+                local mount=p:FindFirstChild("machineInUse");local belt=p:FindFirstChild("treadmillInUse")
+                return hum.SeatPart==nil and char:GetAttribute("MachineStandingMount")~=true
+                    and(not mount or mount.Value==nil)and(not belt or belt.Value==nil)
+            end,3,abort)then
+                status("Aguardando sair da máquina ou esteira; mantendo a preparação atual.")
+                hum.Jump=true;hum.Sit=false
+                return false
+            end
+            saved.detached=true
+        end
+        local team=best(pets,capacity());local aura=best(auras,1)[1]
+        if #team==0 then team=saved.pets end
+        status("Equipando o time de dano; aguardando confirmação do jogo...")
+        if not switchDamagePets(team,abort,options and options.UnequipBeforeJump and not saved.petAttempted)then
+            saved.petAttempted=true
+            status("Troca de pets pendente; a próxima tentativa continua sem reiniciar o pulo.")
+            return false
+        end
+        saved.petAttempted=true
+        local auraPending=false
+        if aura and not auraAction(aura,abort)then
+            if abort and abort()then return false end
+            saved.auraAttempts=(saved.auraAttempts or 0)+1
+            if saved.auraAttempts<3 then status("Aura de dano pendente; mantendo os pets confirmados.");return false end
+            -- Aura is an optional bonus, not a reason to block every attack forever.
+            auraPending=true
+        end
+        if abort and abort()then return false end
+        if p.Character~=char or hum.Health<=0 then return false end
+        ctrl.Ready=true
+        status((auraPending and "Pets confirmados; atacando com a aura atual"or"Time de dano confirmado").." // "..#team.." pets // retorno: "..saved.trainingKind)
         return true
+    end
+    function ctrl.Prepare(abort,options)
+        if ctrl.Preparing or ctrl.Restoring then return false end
+        ctrl.Preparing=true
+        local ok,result=pcall(performPrepare,abort,options)
+        ctrl.Preparing=false
+        if not ok then status("Preparação do boss pendente; nova tentativa sem perder o time anterior.");warn("[ARASAKA BOSS TEAM PREPARE]",result)end
+        return ok and result==true
     end
     function ctrl.Restore(abort)
         ctrl.Ready=false
@@ -7971,14 +7447,15 @@ end
                                 bossChestCollected = false
                                 pauseAllFarmsForBoss()
                                 beginBossRewardCycle(targetObject,bossEventMode)
+                            end
+                            if not DamageTeam.Ready then
                                 if not DamageTeam.Prepare(stopped)then
-                                        local restored=restoreBossFarm(function()return not Core:IsAlive()end)
-                                        if restored then resumeAllFarmsAfterBoss();bossCycleInArena=false
-                                        else BossReward.Cancelled=true;bossReturnDeadline=os.clock()end
-                                        task.wait(1);continue
+                                    if stopped()then return end
+                                    task.wait(.5)
+                                    continue
                                 end
                                 jumpBeforeFarmReturn()
-                                if stopped() then return end
+                                if stopped()then return end
                             end
                             releaseBossChestHold()
                             setNoclip(true)
@@ -8416,7 +7893,7 @@ end
                     elseif bossReturnDeadline then message=bossChestCollected and "Retornando à farm anterior."or"Verificando a recompensa antes do retorno."
                     elseif FarmQuestPaused then message="Aguardando a quest liberar o treino."
                     elseif not Core:IsWorkerRunning("Farms.BossPosition") then message="Rotina do Auto Boss parada. Confira o console."
-                    elseif getBossTargetForFarm()then message="Atacando o boss selecionado."
+                    elseif getBossTargetForFarm()then message=DamageTeam.Ready and "Atacando o boss selecionado."or"Preparando o time para atacar o boss."
                     elseif bossCycleInArena then message="Boss derrotado; aguardando o baú."
                     else
                         local any=false;for _,selected in pairs(BossSelection)do if selected then any=true;break end end
@@ -8424,7 +7901,7 @@ end
                     end
                 end
                 bossStatus.Text="Status: "..message
-                local farming=customRebirthActive or targetRebirthActive or autoRepsActive or autoUnifiedFarmActive or farmOpActive or mainStrengthOpActive or overlordRebirthActive
+                local farming=customRebirthActive or targetRebirthActive or autoRepsActive or autoUnifiedFarmActive or farmOpActive or mainStrengthOpActive
                 local farmMessage="Farm desativada; ative uma função para começar."
                 if farming then
                     if waiting then farmMessage="Aguardando personagem renascer."
@@ -8691,7 +8168,7 @@ end
         for _, workerName in ipairs({
             "Farms.ConfigAutosave", "Farms.TargetRebirth", "Farms.CustomRebirth",
             "Farms.AutoReps", "Farms.AutoUnified", "Farms.TrainingWatchdog", "Farms.Overlord",
-            "Farms.FarmOp", "Farms.MainStrengthOp", "Farms.MaxLite", "Farms.BossDamage", "Farms.BossPosition", "Farms.BossAttack", "Farms.BossSupervisor"
+            "Farms.FarmOp", "Farms.MainStrengthOp", "Farms.BossDamage", "Farms.BossPosition", "Farms.BossAttack", "Farms.BossSupervisor"
         }) do
             Core:StopWorker(workerName)
         end
@@ -10543,13 +10020,14 @@ end
     end)
     local locations = {
         {"Ilha Principal", CFrame.new(16, 9, 133)},
-        {"Muscle King Academia", CFrame.new(-8665, 17, -5792)},
-        {"Legends Academia", CFrame.new(4516, 991, -3856)},
-        {"Jungle Academia", CFrame.new(-8543, 6, 2400)},
-        {"Infernal Academia", CFrame.new(-6759, 7, -1284)},
-        {"Mythical Academia", CFrame.new(2250, 7, 1073)},
-        {"Frost Academia", CFrame.new(-2623, 7, -409)},
-        {"Industrial Academia", CFrame.new(-5414.23, 89.76, 4941.73)}
+        {"Muscle King Academia", nil, "Muscle King"},
+        {"Legends Academia", nil, "Legends Gym"},
+        {"Jungle Academia", nil, "Jungle Gym"},
+        {"Infernal Academia", nil, "Eternal Gym"},
+        {"Mythical Academia", nil, "Mythical Gym"},
+        {"Frost Academia", nil, "Frost Gym"},
+        {"Industrial Academia", nil, "Industrial Gym"},
+        {"Glacial Academia (Zero Graus)", nil, "ZeroDegreesGym"}
     }
     for idx, loc in ipairs(locations) do
         local tpBtn = Instance.new("TextButton", teleScroll)
@@ -10563,9 +10041,44 @@ end
         Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 6)
         tpBtn.Activated:Connect(function()
             playClickSound()
-            if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
-                if not Core.MasteryRunning then player.Character.HumanoidRootPart.CFrame = loc[2]end
-            end
+            if Core.MasteryRunning then return end
+                        if loc[3] then
+                            task.spawn(function()
+                                local ok, err = pcall(function()
+                                    local circles = workspace:FindFirstChild("areaCircles")
+                                    local circle
+                                    if circles then
+                                        for _, candidate in ipairs(circles:GetChildren()) do
+                                            local areaName = candidate:FindFirstChild("areaName")
+                                            if areaName and areaName.Value == loc[3] and candidate:FindFirstChild("circleInner") then
+                                                circle = candidate
+                                                break
+                                            end
+                                        end
+                                    end
+                                    assert(circle, "Portal não encontrado: " .. tostring(loc[3]))
+                                    local character = player.Character
+                                    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                                    local root = character and character:FindFirstChild("HumanoidRootPart")
+                                    assert(humanoid and root and humanoid.Health > 0, "Personagem indisponível")
+                                    Core.PortalTravelInProgress=true
+local mounted = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStandingMount") == true
+                                    local machine = player:FindFirstChild("machineInUse")
+                                    mounted = mounted or (machine and machine.Value ~= nil)
+                                    humanoid.Sit = false
+                                    if mounted then humanoid.Jump = true; task.wait(0.25) end
+                                    root.CFrame = circle.circleInner.CFrame + Vector3.new(0, 3, 0)
+                                    root.AssemblyLinearVelocity = Vector3.zero
+                                    task.wait(0.5)
+                                    local result = ReplicatedStorage.rEvents.areaTravelRemote:InvokeServer("travelToArea", circle)
+                                    assert(result == true or result == "local", "O jogo recusou a entrada em " .. tostring(loc[1]))
+                                end)
+                                Core.PortalTravelInProgress=false
+                                if not ok then warn("[ARASAKA][TELEPORTES] Falha ao entrar em " .. tostring(loc[1]) .. ":", err) end
+                            end)
+                        elseif player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                            player.Character.HumanoidRootPart.CFrame = loc[2]
+                        end
         end)
     end
         Utils.PerfEnd("TELEPORTES_UI")
@@ -11847,424 +11360,205 @@ end)()
 
     local btnSpinWheel = CriarBotaoOutros("GIRAR ROLETA 🎰", 210)
 
-;(function()
- tabIcons["Quests"]="📜"
- local questTab=CriarAba("Quests","QUESTS")
- local ok,err=pcall(function()
--- ARASAKA // HARVEST GUIDE — painel separado, progresso confirmado pelo servidor.
-local Players=game:GetService("Players")
-local RS=game:GetService("ReplicatedStorage")
-local RunService=game:GetService("RunService")
-local UserInputService=game:GetService("UserInputService")
-local p=Players.LocalPlayer
-local env=(getgenv and getgenv())or _G
-if env.ArasakaHarvestQuests then
- local previous=env.ArasakaHarvestQuests;previous.Destroy()
- local finish=os.clock()+15;while previous.Alive and os.clock()<finish do task.wait(.1)end
- if previous.Alive then warn("[ARASAKA HARVEST] O painel anterior ainda está encerrando. Tente novamente.");return end
-end
-local package=require(RS.shared.config.ThanksgivingQuestConfig)
-local Config,Calendar=package.Config,package.Calendar
-local Data=require(RS.packages.ReplicatorClient).get("Data")
-local events=RS:WaitForChild("rEvents")
-local A={Alive=true,Enabled=false,Token=0,Status="Desativado",Mode="idle",OwnedPets={},ProtectedBirdies={}}
-env.ArasakaHarvestQuests=A
-local connections,cleanups={},{ }
-local function connect(signal,fn)local c=signal:Connect(fn);table.insert(connections,c);return c end
-local function setStatus(text)
- A.Status = text
-end
-local function character()
- local c=p.Character;local h=c and c:FindFirstChildOfClass("Humanoid");local r=c and c:FindFirstChild("HumanoidRootPart")
- if c and h and r and h.Health>0 then return c,h,r end
-end
-local function pets()
- local result={};local f=p:FindFirstChild("petsFolder")
- if f then for _,tier in ipairs(f:GetChildren())do if tier:IsA("Folder")then for _,pet in ipairs(tier:GetChildren())do if pet:IsA("StringValue")then table.insert(result,pet)end end end end end
- return result
-end
-for _,pet in ipairs(pets())do if pet.Name=="Blue Birdie"then A.ProtectedBirdies[pet]=true end end
-local function allDays()
- local raw=Data:TryIndex({Config.SAVE_KEY});local save=Calendar.ReadSave(raw)
- return Calendar.GetDays(save,workspace:GetServerTimeNow(),tonumber(Data:TryIndex({"Rebirths"}))or 0)
-end
-local function currentDay()
- for _,day in ipairs(allDays())do if day.Status=="Active"or day.Status=="Complete"then return day end end
-end
-local function requirement(day,key)
- for _,o in ipairs(day and day.Objectives or{})do if o.Key==key then return o end end
-end
-local function remaining(day,key)
- local o=requirement(day,key);return o and math.max(0,o.Count-o.Progress)or 0
-end
-local function active(token)return A.Alive and A.Enabled and token==A.Token end
-local function waitUntil(check,seconds,token)
- local finish=os.clock()+seconds
- repeat if token and not active(token)then return false end;if check()then return true end;task.wait(.05)until os.clock()>=finish
- return check()
-end
-local function evolved(pet)local v=pet:FindFirstChild("evolved");return v and v.Value==true end
-local function sellOwned(keepBirdies,token)
- local f=p:FindFirstChild("petsFolder")
- for pet in pairs(A.OwnedPets)do
-  if token and not active(token)then return false end
-  if not pet.Parent or not f or not pet:IsDescendantOf(f)then A.OwnedPets[pet]=nil
-  elseif not(keepBirdies and pet.Name=="Blue Birdie"and not evolved(pet))then
-   events.sellPetEvent:FireServer("sellPet",pet)
-   if not waitUntil(function()return not pet.Parent or not pet:IsDescendantOf(f)end,1.5,token)then
-    setStatus("Venda do pet novo ainda não confirmada: "..pet.Name);return false
-   end
-   A.OwnedPets[pet]=nil
-  end
- end
- return true
-end
-local function openPet(token)
- if not sellOwned(false,token)then return false end
- local before={};for _,pet in ipairs(pets())do before[pet]=true end
- setStatus("Abrindo Blue Crystal // vendendo apenas pets novos")
- local result=table.pack(pcall(function()return events.openCrystalRemote:InvokeServer("openCrystal","Blue Crystal")end))
- if not result[1]then setStatus("Falha ao abrir cristal: "..tostring(result[2]));return false end
- if result[2]==nil then
-  setStatus("Aguardando abertura: "..tostring(result[8]or"intervalo do cristal"))
-  task.wait(1);return false
- end
- if result[6]==true then return true end -- the game's own auto-sell already handled it
- waitUntil(function()for _,pet in ipairs(pets())do if not before[pet]then return true end end;return false end,.7,token)
- for _,pet in ipairs(pets())do if not before[pet]then A.OwnedPets[pet]=true end end
- return sellOwned(false,token)
-end
-local function evolvePet(token,day)
- for pet in pairs(A.ProtectedBirdies)do if pet.Parent and not evolved(pet)then
-  setStatus("Dia 5: há Blue Birdies anteriores. Guarde-os antes de evoluir por nome.");return false
- end end
- if not sellOwned(true,token)then return false end
- local before=requirement(day,"evolve").Progress
- local beforeEvolution={};for _,pet in ipairs(pets())do beforeEvolution[pet]=true end
- local count=0;for pet in pairs(A.OwnedPets)do if pet.Parent and pet.Name=="Blue Birdie"and not evolved(pet)then count+=1 end end
- if count>0 then
-  events.petEvolveEvent:FireServer("evolvePet","Blue Birdie")
-  if waitUntil(function()local d=currentDay();return not d or d.Day~=day.Day or(requirement(d,"evolve")and requirement(d,"evolve").Progress>before)end,.7,token)then
-   waitUntil(function()
-    for _,pet in ipairs(pets())do if not beforeEvolution[pet]and pet.Name=="Blue Birdie"and evolved(pet)then A.OwnedPets[pet]=true;return true end end
-    return false
-   end,1,token)
-   return sellOwned(true,token)
-  end
- end
- if count>=12 then setStatus("Evolução não confirmada; compra de novas cópias pausada.");return false end
- local beforePets={};for _,pet in ipairs(pets())do beforePets[pet]=true end
- local shop=RS.shared.runtime:FindFirstChild("cPetShopFolder");local item=shop and shop:FindFirstChild("Blue Birdie")
- if not item then setStatus("Blue Birdie indisponível na loja.");return false end
- local ok,accepted=pcall(function()return events.cPetShopRemote:InvokeServer(item)end)
- if not ok or accepted~=true then setStatus("Compra de Blue Birdie recusada; confira gemas/espaço.");return false end
- waitUntil(function()for _,pet in ipairs(pets())do if not beforePets[pet]then return true end end;return false end,1.5,token)
- for _,pet in ipairs(pets())do if not beforePets[pet]then A.OwnedPets[pet]=true end end
- setStatus("Dia 5 // preparando cópias novas para evolução")
- return true
-end
-local home,hold,collisionState
-local function releaseHold()if hold then hold:Destroy();hold=nil end end
-local function jump()
- local _,h,r=character();if not h then return false end
- h.Sit=false;h.Jump=true;h:ChangeState(Enum.HumanoidStateType.Jumping)
- r.AssemblyLinearVelocity=Vector3.new(0,28,0);task.wait(.18);return true
-end
-local function keyE(seconds)
- local vim=game:GetService("VirtualInputManager")
- vim:SendKeyEvent(true,Enum.KeyCode.E,false,game);task.wait(seconds or .1);vim:SendKeyEvent(false,Enum.KeyCode.E,false,game)
-end
-local function beginAction()
- while(Core.MasteryTravelling or Core.MasteryReturning)and A.Alive and A.Enabled and Core:IsAlive()do task.wait(.1)end
- if not A.Alive or not A.Enabled then return false end
- if home then return true end
- if FarmQuestPaused then setStatus("Outra quest está usando o treino; aguardando.");return false end
- local c,h,r=character();if not c then return false end
- local context=Core:CaptureTrainingReturn(p)
- Core.HarvestActionBusy=true
- if PauseFarmsForQuest()==false then Core.HarvestActionBusy=false;return false end
- home={CFrame=r.CFrame,Tool=c:FindFirstChildOfClass("Tool"),Mounted=h.SeatPart~=nil or c:GetAttribute("MachineStandingMount")==true,Context=context}
- jump();h:UnequipTools();return true
-end
-local function restoreHome()
- releaseHold();A.Mode="idle"
- if collisionState then for part,v in pairs(collisionState)do if part.Parent then part.CanCollide=v end end;collisionState=nil end
- if not home then Core.HarvestActionBusy=false;return true end
- local saved=home
- local c,h,r
- if not waitUntil(function()c,h,r=character();return c~=nil end,12)then return false end
- if saved.Context then
-  if not Core:RestoreTrainingReturn(p,saved.Context,function()return not Core:IsAlive()end)then return false end
- else
-  jump();r.Anchored=false;h.PlatformStand=false;r.CFrame=saved.CFrame;r.AssemblyLinearVelocity=Vector3.zero
-  if saved.Tool and saved.Tool.Parent then h:EquipTool(saved.Tool)end
- end
- home=nil;ResumeFarmsAfterQuest();Core.HarvestActionBusy=false;return true
-end
-local function ensureTool(name)
- local c,h=character();if not c then return end
- local b=p:FindFirstChild("Backpack");local tool=c:FindFirstChild(name)or(b and b:FindFirstChild(name))
- if tool and tool:IsA("Tool")then if tool.Parent~=c then h:EquipTool(tool)end;return tool end
-end
-local function sendReps(n)
- local event=p:FindFirstChild("muscleEvent");if not event then return end
- for _=1,n do event:FireServer("rep")end
-end
-local function observeCurrentTraining(token,day,keys)
- local function score(d)
-  local total=0
-  for _,key in ipairs(keys)do local o=requirement(d,key);total+=o and(tonumber(o.Progress)or 0)or 0 end
-  return total
- end
- local before=score(day);local deadline=os.clock()+5
- setStatus("Dia "..day.Day.." // verificando o treino atual por 5 segundos")
- while active(token)and os.clock()<deadline do
-  local d=currentDay();if not d or d.Day~=day.Day or d.Status=="Complete"then return true end
-  local c,h=character()
-  if c then
-   local tool=c:FindFirstChildOfClass("Tool")
-   if tool then pcall(function()tool:Activate()end)end
-   if tool or h.SeatPart or c:GetAttribute("MachineStandingMount")==true then sendReps(6)end
-  end
-  task.wait(.1)
- end
- if not active(token)then return true end
- local d=currentDay();return not d or d.Day~=day.Day or score(d)>before
-end
-local function harvestMachinePose()
- if not Core.MasteryRunning then
-  return CFrame.new(-80.8689117,3.8657813,1890.79395,.402077,0,.915606,0,1,0,-.915606,0,.402077)
- end
- local ok,config=pcall(function()return require(RS.shared.config.GymMasteryConfig)end)
- local gym=Core.MasteryTargetGym or p:GetAttribute(ok and config.CURRENT_GYM_ATTRIBUTE or"GymMasteryGym")
- local definition=ok and config.GYMS[gym]
- local bounds=workspace
- for _,name in ipairs(definition and definition.Bounds or{})do bounds=bounds and bounds:FindFirstChild(name)end
- if not definition or not bounds or not bounds:IsA("BasePart")then
-  setStatus("Aguardando os limites da academia da Maestria para escolher a máquina.");return nil
- end
- local c,h,r=character();if not r then return nil end
- local candidates={};local folder=workspace:FindFirstChild("machinesFolder")
- if folder then for _,machine in ipairs(folder:GetChildren())do
-  local seat=machine:FindFirstChild("interactSeat",true)
-  if seat and seat:IsA("BasePart")and(not seat:IsA("Seat")or not seat.Occupant or seat.Occupant==h)then
-   local localPosition=bounds.CFrame:PointToObjectSpace(seat.Position)
-   local half=bounds.Size*.5
-   if math.abs(localPosition.X)<=half.X and math.abs(localPosition.Z)<=half.Z and math.abs(localPosition.Y)<=half.Y+80 then
-    local requirement=machine:FindFirstChild("strengthRequirement")or machine:FindFirstChild("requiredStrength")or machine:FindFirstChild("strengthRequired")
-    local leaders=p:FindFirstChild("leaderstats");local strength=leaders and leaders:FindFirstChild("Strength")
-    if not requirement or not strength or strength.Value>=(tonumber(requirement.Value)or 0)then
-     local gain=machine:FindFirstChild("strengthGain")
-     table.insert(candidates,{Seat=seat,Requirement=requirement and tonumber(requirement.Value)or 0,Gain=gain and tonumber(gain.Value)or 0,Distance=(r.Position-seat.Position).Magnitude})
+ ;(function()
+    tabIcons["Quests"] = "📜"
+    local questTab = CriarAba("Quests", "QUEST")
+    local RS = game:GetService("ReplicatedStorage")
+    local me = player
+    local alive, busy = true, false
+    local states = {}
+    local colors = {bg=Color3.fromRGB(15,16,20), card=Color3.fromRGB(25,27,33), red=Color3.fromRGB(196,38,52), green=Color3.fromRGB(43,145,76), muted=Color3.fromRGB(180,184,194)}
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name="PetSlotQuestList"; scroll.Size=UDim2.new(1,-12,1,-12); scroll.Position=UDim2.fromOffset(6,6)
+    scroll.BackgroundTransparency=1; scroll.BorderSizePixel=0; scroll.ScrollBarThickness=5
+    scroll.AutomaticCanvasSize=Enum.AutomaticSize.Y; scroll.CanvasSize=UDim2.new(); scroll.ScrollingDirection=Enum.ScrollingDirection.Y; scroll.Parent=questTab
+    local layout=Instance.new("UIListLayout"); layout.Padding=UDim.new(0,8); layout.SortOrder=Enum.SortOrder.LayoutOrder; layout.Parent=scroll
+    local function makeLabel(parent,text,size,pos,height,font,color)
+        local x=Instance.new("TextLabel"); x.BackgroundTransparency=1; x.Position=pos; x.Size=UDim2.new(1,-20,0,height)
+        x.Text=text; x.TextColor3=color or Color3.new(1,1,1); x.TextSize=size; x.Font=font or Enum.Font.Gotham; x.TextXAlignment=Enum.TextXAlignment.Left; x.Parent=parent; return x
     end
-   end
-  end
- end end
- table.sort(candidates,function(a,b)
-  if a.Requirement~=b.Requirement then return a.Requirement<b.Requirement end
-  if a.Gain~=b.Gain then return a.Gain<b.Gain end
-  return a.Distance<b.Distance
- end)
- local selected=candidates[1]
- if not selected then setStatus("Nenhuma máquina disponível na academia atual; aguardando sem sair da Maestria.");return nil end
- local seat=selected.Seat
- return seat.CFrame*CFrame.new(0,4,-5),seat
-end
-
-local function trainMachine(token,day)
- if observeCurrentTraining(token,day,{"machine"})then return true end
- local pose,machineTarget=harvestMachinePose();if not pose then task.wait(1);return false end
- if not beginAction()then return false end
- A.Mode="machine";local c,h,r=character();if not c then return false end
- h:UnequipTools()
- local scale=h:FindFirstChild("BodyHeightScale")
- if scale and scale.Value>1.001 then
-  events.changeSpeedSizeRemote:InvokeServer("changeSize",1)
-  if not waitUntil(function()return scale.Value<=1.001 end,3,token)then setStatus("Máquina: tamanho 1 não confirmado.");return false end
- end
- local mounted=h.SeatPart~=nil or c:GetAttribute("MachineStandingMount")==true
- if not mounted then
-  r.CFrame=pose;r.AssemblyLinearVelocity=Vector3.zero
-  setStatus("Dia "..day.Day.." // preparando máquina")
-  local camera=workspace.CurrentCamera;local previous=camera and{Type=camera.CameraType,CFrame=camera.CFrame,Focus=camera.Focus}
-  local function unlock()
-   if previous and camera.Parent then camera.CameraType=previous.Type;camera.CFrame=previous.CFrame;camera.Focus=previous.Focus end
-  end
-  local ok,err=pcall(function()
-   if camera then camera.CameraType=Enum.CameraType.Scriptable;camera.CFrame=machineTarget and CFrame.lookAt(r.Position+Vector3.new(8,7,8),machineTarget.Position)or CFrame.new(-75.5653,10.8699,1895.2441,.642787,-.476716,.599639,0,.782772,.622308,-.766045,-.400012,.503156)end
-   local deadline=os.clock()+4;while active(token)and os.clock()<deadline do task.wait(.1)end
-   if not active(token)then return end
-   for _=1,2 do keyE(.1);if waitUntil(function()return h.SeatPart~=nil or c:GetAttribute("MachineStandingMount")==true end,2.5,token)then break end end
-  end)
-  unlock();if not ok then setStatus("Falha ao interagir com máquina: "..tostring(err));return false end
- end
- local before=requirement(day,"machine").Progress
- local last=before;local gainedAt=os.clock();local deadline=os.clock()+35
- while active(token)and os.clock()<deadline do
-  local d=currentDay();if not d or d.Day~=day.Day or remaining(d,"machine")==0 then return true end
-  local now=requirement(d,"machine").Progress
-  if now>last then last=now;gainedAt=os.clock()end
-  if os.clock()-gainedAt>6 then setStatus("Máquina sem progresso confirmado; reposicionando.");return false end
-  local char,hum=character();if not char then return false end;hum:UnequipTools()
-  sendReps(6);setStatus("Máquina // "..now.."/"..requirement(d,"machine").Count)
-  task.wait(.1)
- end
- return last>before
-end
-local function bossTarget()
- local e=workspace:FindFirstChild("Events");local arena=e and e:FindFirstChild("BossArena")
- if not arena then return end
- for _,boss in ipairs(arena:GetChildren())do
-  if boss.Name:match("^Boss%d+$")or boss.Name=="BossAdmin"or boss.Name=="BossRainbow"then
-   local health=tonumber(boss:GetAttribute("Health"));local hum=boss:FindFirstChildOfClass("Humanoid")
-   if (health and health>0)or(not health and hum and hum.Health>0)then
-    local part=boss:FindFirstChild("Boss")or boss.PrimaryPart or boss:FindFirstChild("HumanoidRootPart")or boss:FindFirstChildWhichIsA("BasePart")
-    if part then return boss,part end
-   end
-  end
- end
-end
-local function fightBoss(token,day)
- local boss=bossTarget();if not boss then return false end
- -- Standard runtime owns the original farm position, equipment and restoration.
- if not restoreHome()then return false end
- while(Core.MasteryTravelling or Core.MasteryReturning)and active(token)do task.wait(.1)end
- if not active(token)then return false end
- return Core:RunHarvestBoss(boss,function()return not active(token)end,function(message)setStatus("Dia "..day.Day.." // "..message)end)
-end
-local function trainReps(token,day,rebirth)
- if not rebirth and observeCurrentTraining(token,day,{"train","strength"})then return true end
- if not beginAction()then return end
- A.Mode="train";local started=os.clock()
- while active(token)and os.clock()-started<20 do
-  local d=currentDay();if not d or d.Day~=day.Day or d.Status=="Complete" or d.Status=="Claimed" then return end
-  local left=rebirth and remaining(d,"rebirth")or(remaining(d,"train")+remaining(d,"strength"))
-  if left==0 then return end
-  local c,h=character()
-  if not c then
-   setStatus("Dia "..day.Day.." // aguardando personagem após renascer")
-   task.wait(.2);continue
-  end
-  -- Rebirth may move the tool to Backpack or replace the character and tool.
-  local tool=ensureTool("Weight")or ensureTool("Pushups")
-  if not tool or tool.Parent~=c then
-   setStatus("Dia "..day.Day.." // aguardando ferramenta de treino")
-   task.wait(.2);continue
-  end
-  pcall(function()tool:Activate()end)
-  sendReps(8)
-  if rebirth then
-   Core:RequestFarmRebirth(p,events.rebirthRemote,"Harvest")
-  end
-  setStatus("Dia "..day.Day..(rebirth and" // treinando para renascer"or" // repetindo treino"));task.wait(.1)
- end
-end
-local function work(token)
- while active(token)do
-  if Core.MasteryTravelling or Core.MasteryReturning or(Core.BossFarmPaused and not Core.HarvestBossBusy)then task.wait(.2);continue end
-  local day=currentDay()
-  if not Calendar.IsLive(workspace:GetServerTimeNow())then setStatus("Evento ainda não começou ou já terminou.");break end
-  if not day then setStatus("Dias liberados concluídos // aguardando a próxima liberação.");task.wait(2)
-  elseif day.Status=="Complete"then
-   restoreHome();setStatus("Resgatando recompensa do dia "..day.Day)
-   local ok,res=pcall(function()return events[Config.REMOTE_NAME]:InvokeServer("claim",day.Day)end)
-   if not ok or type(res)~="table"or not res.Ok then setStatus("Resgate não confirmado: "..tostring(type(res)=="table"and res.Reason or res));task.wait(2)else task.wait(.6)end
-  elseif remaining(day,"hatch")>0 then openPet(token);task.wait(.2)
-  elseif remaining(day,"evolve")>0 then evolvePet(token,day);task.wait(.2)
-  elseif remaining(day,"machine")>0 then trainMachine(token,day);restoreHome()
-  elseif remaining(day,"train")+remaining(day,"strength")>0 then trainReps(token,day,false);restoreHome()
-  elseif remaining(day,"rebirth")>0 then trainReps(token,day,true);restoreHome()
-  elseif remaining(day,"boss")>0 and bossTarget()then fightBoss(token,day);restoreHome()
-  else
-   restoreHome()
-   setStatus(remaining(day,"kills")>0 and "Eliminações pendentes" or remaining(day,"play")>0 and("Dia "..day.Day.." // aguardando tempo normal de jogo; bosses continuam sendo verificados.")or("Dia "..day.Day.." // aguardando boss nascer"))
-   task.wait(.5)
-  end
- end
-end
--- UI is appended by the builder.
-
-local function make(class,props,parent)
- local o=Instance.new(class);for k,v in pairs(props)do o[k]=v end
- if o:IsA("GuiBase2d")then o.AutoLocalize=false end;o.Parent=parent;return o
-end
-local frame=Instance.new("Frame",questTab)
-frame.Name="HarvestContent";frame.Size=UDim2.fromScale(1,1);frame.BackgroundTransparency=1;frame.BorderSizePixel=0
-local targetGui=frame
-make("TextLabel",{Position=UDim2.fromOffset(12,0),Size=UDim2.new(1,-24,0,44),BackgroundTransparency=1,Text="THANKSGIVING // HARVEST GUIDE",TextSize=16,Font=Enum.Font.GothamBold,TextColor3=Color3.fromRGB(240,60,80),TextXAlignment=Enum.TextXAlignment.Left},frame)
-local toggle=make("TextButton",{Position=UDim2.fromOffset(12,50),Size=UDim2.new(1,-24,0,42),BackgroundColor3=Color3.fromRGB(162,27,46),BorderSizePixel=0,Text="AUTO QUEST: OFF",TextSize=15,Font=Enum.Font.GothamBold,TextColor3=Color3.new(1,1,1)},frame)
-make("UICorner",{CornerRadius=UDim.new(0,8)},toggle)
-local status=make("TextLabel",{Position=UDim2.fromOffset(14,98),Size=UDim2.new(1,-28,0,58),BackgroundTransparency=1,Text=A.Status,TextSize=14,Font=Enum.Font.Gotham,TextColor3=Color3.fromRGB(220,220,230),TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Left},frame)
-local scroll=make("ScrollingFrame",{Name="HarvestDays",Position=UDim2.fromOffset(12,166),Size=UDim2.new(1,-24,1,-180),BackgroundTransparency=1,BorderSizePixel=0,Active=true,ScrollingEnabled=true,ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=7,AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.new()},frame)
-make("UIListLayout",{Padding=UDim.new(0,7),SortOrder=Enum.SortOrder.LayoutOrder},scroll)
-make("UIPadding",{PaddingBottom=UDim.new(0,12)},scroll)
-local rows={}
-local names={play="Jogar (minutos)",hatch="Abrir pets",boss="Derrotar bosses",machine="Repetições na máquina",train="Repetições de treino",strength="Ganhar força",evolve="Evoluir pets",kills="Eliminar jogadores",rebirth="Renascimentos"}
-local statuses={Active="EM ANDAMENTO",Complete="PRONTO PARA RESGATAR",Claimed="RESGATADO",Locked="BLOQUEADO"}
-for i=1,#Config.Days do
- local card=make("Frame",{Size=UDim2.new(1,-8,0,136),BackgroundColor3=Color3.fromRGB(25,23,30),BorderSizePixel=0,LayoutOrder=i},scroll)
- make("UICorner",{CornerRadius=UDim.new(0,8)},card)
- local label=make("TextLabel",{Position=UDim2.fromOffset(10,6),Size=UDim2.new(1,-20,0,28),BackgroundTransparency=1,Text="DIA "..i,TextSize=14,Font=Enum.Font.GothamBold,TextColor3=Color3.fromRGB(235,66,87),TextXAlignment=Enum.TextXAlignment.Left},card)
- local body=make("TextLabel",{Position=UDim2.fromOffset(10,36),Size=UDim2.new(1,-20,1,-42),BackgroundTransparency=1,Text="",TextSize=14,Font=Enum.Font.Gotham,TextColor3=Color3.fromRGB(220,220,230),TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,TextXAlignment=Enum.TextXAlignment.Left},card)
- rows[i]={title=label,body=body}
-end
-local function finishDestroy()
- A.Alive=false;releaseHold()
- for _,fn in ipairs(cleanups)do pcall(fn)end
- for _,c in ipairs(connections)do c:Disconnect()end
- targetGui:Destroy();if env.ArasakaHarvestQuests==A then env.ArasakaHarvestQuests=nil end
-end
-function A.Stop()
- A.Enabled=false;A.Token+=1;toggle.Text="AUTO QUEST: OFF"
- setStatus(A.WorkerBusy and"Parando // restaurando local anterior"or"Desativado")
-end
-function A.Start()
- if not A.Alive or A.WorkerBusy then return false end
- A.Token+=1;A.Enabled=true;A.WorkerBusy=true;local token=A.Token
- toggle.Text="AUTO QUEST: ON"
- task.spawn(function()
-  local ok,err=pcall(work,token)
-  A.Enabled=false
-  local restored=pcall(restoreHome)
-  A.WorkerBusy=false
-  if not ok then setStatus("Erro: "..tostring(err));warn("[ARASAKA HARVEST ERROR]",err)end
-  if toggle.Parent then toggle.Text="AUTO QUEST: OFF"end
-  if A.ClosePending then finishDestroy()end
- end)
- return true
-end
-function A.Destroy()
- if not A.Alive then return end
- A.ClosePending=true;A.Stop()
- if not A.WorkerBusy then pcall(restoreHome);finishDestroy()end
-end
-connect(toggle.Activated,function()if A.Enabled then A.Stop()else A.Start()end end)
-Core:AddCleanup("HarvestQuests",A.Destroy)
-connect(p.Idled,function()
- if not A.Alive or not A.Enabled then return end
- pcall(function()
-  local user=game:GetService("VirtualUser");user:CaptureController();user:ClickButton2(Vector2.zero)
- end)
-end)
-task.spawn(function()
- while A.Alive do
-  local ok,days=pcall(allDays)
-  if ok then for _,day in ipairs(days)do
-   local row=rows[day.Day];local lines={}
-   for _,o in ipairs(day.Objectives)do table.insert(lines,string.format("%s: %s / %s",names[o.Key]or o.Key,tostring(o.Progress),tostring(o.Count)))end
-   if day.LockReason=="Calendar"then table.insert(lines,"Liberação: "..os.date("!%d/%m %H:%M",day.UnlocksAt-10800).." (Brasília)")
-   elseif day.LockReason=="Previous"then table.insert(lines,"Conclua e resgate o dia anterior.")end
-   row.title.Text="DIA "..day.Day.." // "..(statuses[day.Status]or day.Status)
-   row.body.Text=table.concat(lines,"\n")
-  end end
-  status.Text=A.Status;task.wait(.5)
- end
-end)
-
-
- end)
- if not ok then local l=Instance.new("TextLabel",questTab);l.Size=UDim2.fromScale(1,1);l.BackgroundTransparency=1;l.TextWrapped=true;l.TextSize=16;l.TextColor3=Color3.new(1,1,1);l.Text="Quests indisponíveis nesta experiência: "..tostring(err) end
+    local specs={
+        {id="Industrial", chainName="Industrial Gains", npcName="Industrial Foreman", areaName="Industrial Gym", portalReq=150, slotAttr="IndustrialPetSlot", title="INDUSTRIAL // +1 PET SLOT"},
+        {id="Glacial", chainName="Zero Degrees Training", npcName="Frost Warden", areaName="ZeroDegreesGym", portalReq=300, slotAttr="ZeroDegreesPetSlot", title="GLACIAL // +1 PET SLOT"},
+    }
+    local function setStatus(st,text) st.status.Text=text end
+    local function countRebirths()
+        local ls=me:FindFirstChild("leaderstats"); local v=ls and (ls:FindFirstChild("Rebirths") or ls:FindFirstChild("Rebirth"))
+        return v and tonumber(v.Value) or 0
+    end
+    local function waitFor(check,seconds,st,token)
+        local endAt=os.clock()+(seconds or 5)
+        repeat
+            if not alive or not st.enabled or st.token~=token then return false end
+            if check() then return true end
+            task.wait(.1)
+        until os.clock()>=endAt
+        return check()
+    end
+    local function questData(spec)
+        local story=RS:FindFirstChild("shared") and RS.shared:FindFirstChild("catalogs") and RS.shared.catalogs:FindFirstChild("Quests") and RS.shared.catalogs.Quests:FindFirstChild("Story Quests")
+        local chain=story and story:FindFirstChild(spec.chainName)
+        local quests=chain and chain:FindFirstChild("Quests")
+        local playerQuests=me:FindFirstChild("Quests")
+        local activeFolder=playerQuests and playerQuests:FindFirstChild("Story Quests")
+        local completed=playerQuests and playerQuests:FindFirstChild("completedQuests") and playerQuests.completedQuests:FindFirstChild(spec.chainName)
+        return chain,quests,activeFolder,completed
+    end
+    local function stageDone(completed,index)
+        local flag=completed and completed:FindFirstChild(tostring(index)); return flag and flag:IsA("BoolValue") and flag.Value==true
+    end
+    local function activeFor(activeFolder,stage)
+        if not activeFolder then return nil end
+        for _,q in ipairs(activeFolder:GetChildren()) do
+            local original=q:FindFirstChild("originalQuest")
+            if original and original.Value and (original.Value==stage or original.Value.Name==stage.Name) then return q end
+        end
+    end
+    local function anyOtherActive(activeFolder,chainName)
+        if not activeFolder then return nil end
+        for _,q in ipairs(activeFolder:GetChildren()) do
+            local original=q:FindFirstChild("originalQuest"); local value=original and original.Value
+            local parent=value and value.Parent and value.Parent.Parent
+            if value and (not parent or parent.Name~=chainName) then return q end
+        end
+    end
+    local function getPortal(areaName)
+        local circles=workspace:FindFirstChild("areaCircles")
+        if circles then for _,circle in ipairs(circles:GetChildren()) do
+            local name=circle:FindFirstChild("areaName")
+            if name and name.Value==areaName and circle:FindFirstChild("circleInner") then return circle end
+        end end
+    end
+    local function travelPortal(spec,st,token)
+        local circle=getPortal(spec.areaName); assert(circle,"Portal não encontrado: "..spec.areaName)
+        local char=me.Character; local hum=char and char:FindFirstChildOfClass("Humanoid"); local root=char and char:FindFirstChild("HumanoidRootPart")
+        assert(hum and root and hum.Health>0,"Personagem indisponível")
+        local mounted=hum.SeatPart~=nil or char:GetAttribute("MachineStandingMount")==true
+        local machine=me:FindFirstChild("machineInUse"); mounted=mounted or (machine and machine.Value~=nil)
+        if mounted then hum.Sit=false; hum.Jump=true; task.wait(.25) end
+        root.CFrame=circle.circleInner.CFrame+Vector3.new(0,3,0); root.AssemblyLinearVelocity=Vector3.zero; task.wait(.5)
+        local remote=RS:WaitForChild("rEvents"):WaitForChild("areaTravelRemote")
+        local result=remote:InvokeServer("travelToArea",circle)
+        assert(result==true or result=="local","Não foi possível entrar no portal "..spec.areaName)
+        return waitFor(function() return true end,.2,st,token)
+    end
+    local function goNpc(spec,st,token)
+        local folder=workspace:FindFirstChild("questsNpcs"); local npc=folder and folder:FindFirstChild(spec.npcName)
+        assert(npc,"NPC não encontrado: "..spec.npcName)
+        local link=npc:FindFirstChild("questLink"); assert(link and link.Value and link.Value.Name==spec.chainName,"Vínculo da quest não encontrado no NPC")
+        local part=npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart or npc:FindFirstChild("Head") or npc:FindFirstChildWhichIsA("BasePart")
+        assert(part,"Ponto de interação do NPC não encontrado")
+        local char=me.Character; local hum=char and char:FindFirstChildOfClass("Humanoid"); local root=char and char:FindFirstChild("HumanoidRootPart")
+        assert(hum and root and hum.Health>0,"Personagem indisponível")
+        local mounted=hum.SeatPart~=nil or char:GetAttribute("MachineStandingMount")==true
+        local machine=me:FindFirstChild("machineInUse"); mounted=mounted or (machine and machine.Value~=nil)
+        if mounted then hum.Sit=false; hum.Jump=true; task.wait(.25) end
+        root.CFrame=CFrame.new(part.Position+Vector3.new(0,0,3),part.Position); root.AssemblyLinearVelocity=Vector3.zero
+        task.wait(.25)
+        return link.Value
+    end
+    local function ensurePortalRebirths(spec,st,token)
+        local current=countRebirths()
+        while current<spec.portalReq do
+            if not alive or not st.enabled or st.token~=token then return false end
+            setStatus(st,"Liberando portal: "..current.."/"..spec.portalReq.." renascimentos")
+            Core:TrainRebirthStep(me,4,"PetSlotQuest")
+            local ready=Core:GetFarmRebirthProgress(me)
+            if ready then Core:RequestFarmRebirth(me,RS.rEvents.rebirthRemote,"PetSlotQuest") end
+            task.wait(.05); current=countRebirths()
+        end
+        return true
+    end
+    local function doChain(spec,st,token)
+        local chain,stages,activeFolder,completed=questData(spec)
+        assert(chain and stages and activeFolder and completed,"Dados da quest não carregaram")
+        if not ensurePortalRebirths(spec,st,token) then return false end
+        setStatus(st,"Entrando no portal "..spec.areaName.."..."); travelPortal(spec,st,token)
+        for index=1,3 do
+            if not alive or not st.enabled or st.token~=token then return false end
+            if stageDone(completed,index) then continue end
+            local stage=stages:FindFirstChild(tostring(index)); assert(stage,"Etapa "..index.." não encontrada")
+            local reqFolder=stage:FindFirstChild("requirements"); local reqValue=reqFolder and reqFolder:FindFirstChild("Rebirths")
+            local needed=reqValue and tonumber(reqValue.Value) or 0
+            local activeQuest=activeFor(activeFolder,stage)
+            if not activeQuest then
+                local other=anyOtherActive(activeFolder,spec.chainName)
+                assert(not other,"Conclua a quest ativa antes de iniciar "..spec.chainName)
+                local npcChain=goNpc(spec,st,token)
+                local ev=RS:WaitForChild("rEvents"):WaitForChild("questsEvent")
+                local before=countRebirths(); ev:FireServer("createNewStoryQuest",npcChain)
+                waitFor(function() activeQuest=activeFor(activeFolder,stage); return activeQuest~=nil end,6,st,token)
+                assert(activeQuest,"O servidor não confirmou a etapa "..index)
+                st.baseline=before
+            end
+            local progressValue=activeQuest:FindFirstChild("progress")
+            local baseline=st.baseline or countRebirths()
+            while alive and st.enabled and st.token==token do
+                if stageDone(completed,index) then break end
+                local progress=progressValue and tonumber(progressValue.Value)
+                if not progress then progress=math.max(0,countRebirths()-baseline) end
+                if progress>=needed then break end
+                setStatus(st,"Etapa "..index.."/3 // renascimentos "..progress.."/"..needed)
+                Core:TrainRebirthStep(me,4,"PetSlotQuest")
+                local ready=Core:GetFarmRebirthProgress(me)
+                if ready then Core:RequestFarmRebirth(me,RS.rEvents.rebirthRemote,"PetSlotQuest") end
+                task.wait(.05)
+            end
+            if not alive or not st.enabled or st.token~=token then return false end
+            if not stageDone(completed,index) then
+                setStatus(st,"Resgatando recompensa da etapa "..index.."...")
+                RS.rEvents.questsEvent:FireServer("collectQuest",activeQuest)
+                waitFor(function() return stageDone(completed,index) or activeQuest.Parent==nil end,6,st,token)
+                assert(stageDone(completed,index),"O servidor ainda não confirmou o resgate da etapa "..index)
+            end
+            st.baseline=nil
+        end
+        setStatus(st,"Quest concluída // recompensas resgatadas.")
+        return true
+    end
+    local function start(st)
+        if busy then setStatus(st,"A outra quest está usando o personagem."); return end
+        busy=true; st.enabled=true; st.token+=1; local token=st.token; st.button.Text="PARAR QUEST"
+        task.spawn(function()
+            local saved=Core:CaptureTrainingReturn(me)
+            Core.HarvestActionBusy=true
+            local paused=PauseFarmsForQuest()
+            local ok,err=false,nil
+            if paused then
+                ok,err=pcall(function() doChain(st.spec,st,token) end)
+            else err="Não foi possível pausar a farm atual." end
+            if paused then
+                if saved then pcall(function() Core:RestoreTrainingReturn(me,saved,function() return not Core:IsAlive() end) end) end
+                Core.HarvestActionBusy=false
+                ResumeFarmsAfterQuest()
+            else
+                Core.HarvestActionBusy=false
+            end
+            busy=false; st.enabled=false; st.button.Text="INICIAR QUEST"
+            if not ok then setStatus(st,"Falha: "..tostring(err)); warn("[ARASAKA PET SLOT QUEST]",err)
+            elseif st.status.Text:find("Concluído",1,true)==nil and st.status.Text:find("concluída",1,true)==nil then setStatus(st,"Parada // personagem retornou à farm") end
+        end)
+    end
+    for i,spec in ipairs(specs) do
+        local card=Instance.new("Frame"); card.Name=spec.id.."QuestCard"; card.Size=UDim2.new(1,-8,0,136); card.BackgroundColor3=colors.card; card.BorderSizePixel=0; card.LayoutOrder=i; card.Parent=scroll
+        Instance.new("UICorner",card).CornerRadius=UDim.new(0,8)
+        makeLabel(card,spec.title,15,UDim2.fromOffset(10,7),24,Enum.Font.GothamBold)
+        makeLabel(card,spec.id=="Industrial" and "Industrial Foreman • portal com 150 renascimentos" or "Frost Warden • portal Zero Degrees com 300 renascimentos",12,UDim2.fromOffset(10,33),20,Enum.Font.Gotham,colors.muted)
+        local status=makeLabel(card,"Desativado",12,UDim2.fromOffset(10,57),23,Enum.Font.Gotham,colors.muted)
+        local button=Instance.new("TextButton"); button.Size=UDim2.new(1,-20,0,34); button.Position=UDim2.new(0,10,1,-43); button.BackgroundColor3=colors.red; button.Text="INICIAR QUEST"; button.TextColor3=Color3.new(1,1,1); button.Font=Enum.Font.GothamBold; button.TextSize=12; button.Parent=card
+        Instance.new("UICorner",button).CornerRadius=UDim.new(0,6)
+        local st={spec=spec,status=status,button=button,enabled=false,token=0}; states[spec.id]=st
+        Core:TrackConnection("UI",button.Activated:Connect(function()
+            playClickSound()
+            if st.enabled then st.enabled=false; st.token+=1; button.Text="PARANDO..."; setStatus(st,"Parando e retornando à farm...") else start(st) end
+        end))
+    end
+    Core:AddCleanup("PetSlotQuests",function()
+        alive=false
+        for _,st in pairs(states) do st.enabled=false; st.token+=1 end
+    end)
 end)()
+
 
     local btnEatAllBoosts = CriarBotaoOutros("AUTO BOOSTS 💊", 220)
 
