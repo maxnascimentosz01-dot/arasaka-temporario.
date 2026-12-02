@@ -1217,7 +1217,7 @@ function Core:TrainRebirthStep(targetPlayer, requested, owner)
     local config = self.RebirthTrainingConfig
     local rateCap = config.MaxRate
     for _, cap in pairs(self.RebirthTrainingRateCaps or {}) do
-        if type(cap) == "number" then rateCap = math.min(rateCap, math.clamp(cap, config.Rate, config.MaxRate)) end
+        if type(cap) == "number" then rateCap = math.min(rateCap, math.clamp(cap, 1, config.MaxRate)) end
     end
     local state = self.RebirthTrainingState
     if not state or state.character ~= character then
@@ -5200,6 +5200,13 @@ end)()
         if belt and belt.Value and belt.Value.Parent then snapshot.Kind="Esteira";snapshot.Belt=belt.Value
         elseif mounted(c,h)or(machine and machine.Value and machine.Value.Parent)then snapshot.Kind="Máquina";snapshot.Seat=(machine and machine.Value)or h.SeatPart or nearestSeat(r.Position)
         elseif tool and tool.Name:lower()~="punch"then snapshot.Kind="Ferramenta"end
+        if Core.AutoUnifiedFarmActive then
+            local backpack=p:FindFirstChild("Backpack")
+            local weight=c:FindFirstChild("Weight")or(backpack and backpack:FindFirstChild("Weight"))
+            if weight and weight:IsA("Tool")then
+                snapshot.Kind="Ferramenta";snapshot.Tool=weight;snapshot.ToolName=weight.Name
+            end
+        end
         snapshot.Expected=next(snapshot.GainingKeys)~=nil
         return snapshot
     end
@@ -5239,7 +5246,12 @@ end)()
         if saved.Kind=="Ferramenta"then
             local backpack=p:FindFirstChild("Backpack")
             local tool=saved.Tool
-            if not tool or not tool.Parent then tool=c:FindFirstChild(saved.ToolName)or(backpack and backpack:FindFirstChild(saved.ToolName))end
+            if not tool or(tool.Parent~=c and tool.Parent~=backpack)then
+                tool=(saved.ToolName and c:FindFirstChild(saved.ToolName))or(saved.ToolName and backpack and backpack:FindFirstChild(saved.ToolName))
+            end
+            if(not tool or not tool:IsA("Tool"))and Core.AutoUnifiedFarmActive then
+                tool=c:FindFirstChild("Weight")or(backpack and backpack:FindFirstChild("Weight"))
+            end
             if not tool or not tool:IsA("Tool")then return false end
             if tool.Parent~=c then h:EquipTool(tool)end
             if saved.Expected then pcall(function()tool:Activate()end)end
@@ -6089,7 +6101,7 @@ end)()
             return
         end
         Core.RebirthTrainingRateCaps = Core.RebirthTrainingRateCaps or {}
-        Core.RebirthTrainingRateCaps.AutoUnified = 400
+        Core.RebirthTrainingRateCaps.AutoUnified = 250
         Core:StartWorker("Farms.AutoUnified", function(isAlive)
             Core:BeginFarmTraining(player)
             local lastRebirthTime = 0
@@ -6113,6 +6125,7 @@ end)()
     btnUnifiedFarm.Activated:Connect(function()
         playClickSound()
         autoUnifiedFarmActive = not autoUnifiedFarmActive
+        Core.AutoUnifiedFarmActive = autoUnifiedFarmActive
         btnUnifiedFarm.Text = "FORÇA + REBIRTH: " .. (autoUnifiedFarmActive and "ON 🟢" or "OFF 🔴")
         btnUnifiedFarm.BackgroundColor3 = autoUnifiedFarmActive and Color3.fromRGB(40, 160, 40) or Color3.fromRGB(180, 30, 30)
         if autoUnifiedFarmActive then startUnifiedFarmWorker() else
@@ -9599,11 +9612,6 @@ end
             local function cancelled()return not Core:IsAlive()or BossPriorityNow()end
             local function enabled()return AUTO and token==runToken and not cancelled()end
             local function questActive()return quest.Parent and isQuestSelected(quest)and not isComplete(quest)end
-            local function waitForSeconds(seconds)
-                local finish=os.clock()+seconds
-                repeat if not enabled()then return false end;task.wait(.1)until os.clock()>=finish
-                return enabled()
-            end
             local function mounted()
                 local char,hum=getCharacter()
                 return char and hum and (hum.SeatPart~=nil or char:GetAttribute("MachineStandingMount")==true
@@ -9617,6 +9625,18 @@ end
                 local gui=pg and pg:FindFirstChild("gameGui")
                 local prompt=gui and gui:FindFirstChild("brawlJoinLabel")
                 return prompt and prompt.Visible==true
+            end
+            local function waitForBrawlTransition(timeout)
+                local deadline=os.clock()+(timeout or 10)
+                repeat
+                    if not enabled()then return false end
+                    local _,_,root=getCharacter()
+                    local moved=root and saved and(root.Position-saved.CFrame.Position).Magnitude>30
+                    local started=state and state:GetAttribute("BrawlStarted")==true
+                    if moved or started then task.wait(.5);return true end
+                    task.wait(.1)
+                until os.clock()>=deadline
+                return enabled()
             end
             local function restore()
                 if not saved or cancelled()then
@@ -9670,10 +9690,10 @@ end
                             attempted=true;restore()
                         elseif invitationOpen()then
                             attempted=true
-                            watchUntil=os.clock()+25
-                            setStatus("Brawl // entrando; retorno ao treino em 3 segundos")
+                            watchUntil=os.clock()+45
+                            setStatus("Brawl // aguardando a transição para retornar ao treino")
                             brawlEvent:FireServer("joinBrawl")
-                            waitForSeconds(3)
+                            waitForBrawlTransition(10)
                             restore()
                         else restore()end
                     else
