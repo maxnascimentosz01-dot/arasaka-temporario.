@@ -8084,6 +8084,29 @@ end
         -- Capture exact activity; never inherit a stale tool/prompt from another farm.
         questReturnContext=Core:CaptureTrainingReturn(player)
         if not questReturnContext then return false end
+        local weightFarmActive=autoRepsActive or autoUnifiedFarmActive or targetRebirthActive
+            or customRebirthActive or overlordRebirthActive or farmOpActive or mainStrengthOpActive
+        if weightFarmActive and questReturnContext.Kind=="Local"then
+            local char=player.Character;local backpack=player:FindFirstChild("Backpack")
+            local weight=(char and char:FindFirstChild("Weight"))or(backpack and backpack:FindFirstChild("Weight"))
+            if not weight then
+                for _,container in ipairs({char,backpack})do
+                    if container then
+                        for _,item in ipairs(container:GetChildren())do
+                            local name=item:IsA("Tool")and item.Name:lower()or""
+                            if item:IsA("Tool")and(name:find("weight",1,true)or name:find("peso",1,true))then
+                                weight=item;break
+                            end
+                        end
+                    end
+                    if weight then break end
+                end
+            end
+            if weight then
+                questReturnContext.Kind="Ferramenta";questReturnContext.Tool=weight
+                questReturnContext.ToolName=weight.Name;questReturnContext.Expected=true
+            end
+        end
         FarmQuestPaused = true
         Core.QuestFarmPaused=true
         farmPauseSnapshot = {
@@ -9905,6 +9928,9 @@ end
                                     monitorMachineQuestInPlace(quest, token, label)
                                     if AUTO and token == runToken and quest.Parent and isComplete(quest) then
                                         claimQuest(quest)
+                                    end
+                                    if sessionOwnsFarm and (not quest.Parent or isComplete(quest)) then
+                                        releaseQuestControl("quest concluída")
                                     end
                                 end
                                 if AUTO and token==runToken and quest.Parent and isQuestSelected(quest)
