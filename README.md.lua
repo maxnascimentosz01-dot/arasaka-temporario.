@@ -5226,9 +5226,31 @@ end)()
             return r and h and h.Health>0
         end,12)then return false end
         if cancelled()then return false end
+        local function pressReturnKey(key)
+            if cancelled()then return false end
+            local vim=game:GetService("VirtualInputManager")
+            local ok=pcall(function()
+                vim:SendKeyEvent(true,key,false,game)
+                task.wait(.08)
+            end)
+            -- Always release the key, including when the return is cancelled.
+            local released=pcall(function()vim:SendKeyEvent(false,key,false,game)end)
+            return ok and released and not cancelled()
+        end
+        local function requestDismount()
+            -- Trigger the game's input controller as well as the Humanoid jump.
+            -- Standing machines can keep their mount state after ChangeState alone.
+            pressReturnKey(Enum.KeyCode.Space)
+            h.Sit=false;h.Jump=true;h:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+        local function machineReleased()
+            local machine=p:FindFirstChild("machineInUse")
+            return not mounted(c,h)and(not machine or machine.Value==nil)
+        end
         local activeBelt=p:FindFirstChild("treadmillInUse")
         if activeBelt and activeBelt.Value and not(saved.Kind=="Esteira"and activeBelt.Value==saved.Belt)then
-            h.Sit=false;h.Jump=true;h:ChangeState(Enum.HumanoidStateType.Jumping)
+            requestDismount()
+            if cancelled()then return false end
             h:UnequipTools()
             r.Anchored=false;h.PlatformStand=false
             -- Leaving the contact area lets the game's treadmill controller release it.
@@ -5237,10 +5259,15 @@ end)()
             if not waitUntil(function()return not activeBelt.Parent or activeBelt.Value==nil end,3)then return false end
         end
         -- Leave a quest's machine before moving. Never teleport a mounted root.
-        if mounted(c,h)and(r.Position-saved.CFrame.Position).Magnitude>12 then
-            h.Jump=true;h.Sit=false;h:ChangeState(Enum.HumanoidStateType.Jumping)
-            if not waitUntil(function()return not mounted(c,h)end,2)then return false end
+        local machine=p:FindFirstChild("machineInUse")
+        local atSavedMachine=saved.Kind=="Máquina"and saved.Seat~=nil
+            and(h.SeatPart==saved.Seat or(machine and machine.Value==saved.Seat))
+            and(r.Position-saved.CFrame.Position).Magnitude<=12
+        if not machineReleased()and not atSavedMachine then
+            requestDismount()
+            if not waitUntil(machineReleased,3)then return false end
         end
+        if cancelled()or p.Character~=c or h.Health<=0 then return false end
         r.Anchored=false;h.PlatformStand=false
         r.CFrame=saved.CFrame;r.AssemblyLinearVelocity=Vector3.zero;r.AssemblyAngularVelocity=Vector3.zero
         if saved.Kind=="Ferramenta"then
@@ -5279,10 +5306,19 @@ end)()
             if not mounted(c,h)then return false end
         elseif saved.Kind=="Esteira"then
             if not saved.Belt or not saved.Belt.Parent then return false end
-            -- Belt contact handles this activity. E could mount a different machine.
-            if not waitUntil(function()
-                local belt=p:FindFirstChild("treadmillInUse");return belt and belt.Value==saved.Belt
-            end,3)then return false end
+            local function onSavedBelt()
+                local belt=p:FindFirstChild("treadmillInUse")
+                return belt and belt.Value==saved.Belt
+            end
+            if not onSavedBelt()then
+                h:UnequipTools()
+                -- Use the same A interaction as activateMachine for agility.
+                -- First allow contact-based mounting, without toggling an active belt.
+                if not waitUntil(onSavedBelt,.75)then
+                    if not pressReturnKey(Enum.KeyCode.A)then return false end
+                    if not waitUntil(onSavedBelt,3)then return false end
+                end
+            end
         end
         self.LastTrainingReturn=saved
         return not cancelled()and(r.Position-saved.CFrame.Position).Magnitude<=15
@@ -8042,10 +8078,10 @@ end
         if not questReturnContext then return false end
         for attempt=1,3 do
             if shouldAbort and shouldAbort()then return false end
-            local previous=FarmResumeContext
-            FarmResumeContext=questReturnContext
-            local ok,restored=pcall(RestoreFarmContext,shouldAbort)
-            FarmResumeContext=previous
+            -- Keep the quest snapshot isolated from boss/farm callbacks while yielding.
+            local ok,restored=pcall(function()
+                return Core:RestoreTrainingReturn(player,questReturnContext,shouldAbort)
+            end)
             if ok and restored then questReturnContext=nil;return true end
             if not Core:IsAlive()then return false end
             task.wait(.25)
