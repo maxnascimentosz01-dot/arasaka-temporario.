@@ -5244,57 +5244,18 @@ end)()
         r.Anchored=false;h.PlatformStand=false
         r.CFrame=saved.CFrame;r.AssemblyLinearVelocity=Vector3.zero;r.AssemblyAngularVelocity=Vector3.zero
         if saved.Kind=="Ferramenta"then
-            local tool,stableSince,lastAttempt=nil,nil,-math.huge
-            local savedName=tostring(saved.ToolName or ""):lower()
-            local wantsWeight=saved.RequiresWeight or savedName:find("weight",1,true)
-                or savedName:find("peso",1,true)
-            local function resolveTool()
-                local backpack=p:FindFirstChild("Backpack")
-                local candidate=saved.Tool
-                if candidate and candidate:IsA("Tool")and(candidate.Parent==c or candidate.Parent==backpack)then
-                    return candidate
-                end
-                for _,container in ipairs({c,backpack})do
-                    if container then
-                        local exact=saved.ToolName and container:FindFirstChild(saved.ToolName)
-                        if exact and exact:IsA("Tool")then return exact end
-                        if wantsWeight then
-                            for _,item in ipairs(container:GetChildren())do
-                                local name=item.Name:lower()
-                                if item:IsA("Tool")and(name:find("weight",1,true)or name:find("peso",1,true))then
-                                    return item
-                                end
-                            end
-                        end
-                    end
-                end
+            local backpack=p:FindFirstChild("Backpack")
+            local tool=saved.Tool
+            if not tool or(tool.Parent~=c and tool.Parent~=backpack)then
+                tool=(saved.ToolName and c:FindFirstChild(saved.ToolName))or(saved.ToolName and backpack and backpack:FindFirstChild(saved.ToolName))
             end
-            -- EquipTool may be undone by the machine controller on the next frame.
-            -- Re-resolve replaced tools and require a stable equip before resuming farms.
-            local equipped=waitUntil(function()
-                if p.Character~=c or h.Health<=0 then stableSince=nil;return false end
-                local belt=p:FindFirstChild("treadmillInUse")
-                local machine=p:FindFirstChild("machineInUse")
-                if mounted(c,h)or(belt and belt.Value)or(machine and machine.Value)then
-                    stableSince=nil;return false
-                end
-                local candidate=resolveTool()
-                if candidate~=tool then tool=candidate;stableSince=nil end
-                if not tool then stableSince=nil;return false end
-                if tool.Parent~=c then
-                    stableSince=nil
-                    if os.clock()-lastAttempt>=.5 then
-                        lastAttempt=os.clock()
-                        pcall(function()h:EquipTool(tool)end)
-                    end
-                    return false
-                end
-                stableSince=stableSince or os.clock()
-                return os.clock()-stableSince>=.75
-            end,8)
-            if not equipped then return false end
-            saved.Tool=tool;saved.ToolName=tool.Name
+            if(not tool or not tool:IsA("Tool"))and Core.AutoUnifiedFarmActive then
+                tool=c:FindFirstChild("Weight")or(backpack and backpack:FindFirstChild("Weight"))
+            end
+            if not tool or not tool:IsA("Tool")then return false end
+            if tool.Parent~=c then h:EquipTool(tool)end
             if saved.Expected then pcall(function()tool:Activate()end)end
+            if tool.Parent~=c then return false end
         elseif saved.Kind=="Máquina"then
             local seat=saved.Seat
             if not seat or not seat.Parent then return false end
@@ -8081,10 +8042,50 @@ end
         if not questReturnContext then return false end
         for attempt=1,3 do
             if shouldAbort and shouldAbort()then return false end
-            local previous=FarmResumeContext
-            FarmResumeContext=questReturnContext
-            local ok,restored=pcall(RestoreFarmContext,shouldAbort)
-            FarmResumeContext=previous
+            local ok,restored
+            if Core.QuestAgilityTrainingPaused then
+                -- Use Brawl's return routine without recapturing the quest treadmill.
+                local saved=questReturnContext
+                ok,restored=pcall(function()
+                    if not Core:RestoreTrainingReturn(player,saved,shouldAbort)then return false end
+                    -- A successful equip can be undone by the delayed treadmill exit.
+                    -- Keep farms paused and retain the original snapshot until checked.
+                    local verifyAt=os.clock()+2
+                    repeat
+                        if not Core:IsAlive()or(shouldAbort and shouldAbort())then return false end
+                        task.wait(.1)
+                    until os.clock()>=verifyAt
+                    if not Core:IsAlive()or(shouldAbort and shouldAbort())then return false end
+                    local char=player.Character
+                    local hum=char and char:FindFirstChildOfClass("Humanoid")
+                    local root=char and char:FindFirstChild("HumanoidRootPart")
+                    if not root or not hum or hum.Health<=0
+                        or(root.Position-saved.CFrame.Position).Magnitude>15 then return false end
+                    local belt=player:FindFirstChild("treadmillInUse")
+                    if saved.Kind=="Ferramenta"then
+                        if belt and belt.Value~=nil then return false end
+                        local tool=saved.Tool
+                        if not tool or tool.Parent~=char then
+                            tool=saved.ToolName and char:FindFirstChild(saved.ToolName)
+                        end
+                        return tool~=nil and tool:IsA("Tool")and tool.Parent==char
+                    elseif saved.Kind=="Máquina"then
+                        if belt and belt.Value~=nil then return false end
+                        return saved.Seat~=nil and saved.Seat.Parent~=nil
+                            and(hum.SeatPart~=nil or char:GetAttribute("MachineStandingMount")==true
+                                or char:GetAttribute("MachineScaleFrozen")==true)
+                    elseif saved.Kind=="Esteira"then
+                        return belt~=nil and belt.Value==saved.Belt and saved.Belt~=nil
+                            and saved.Belt.Parent~=nil
+                    end
+                    return true
+                end)
+            else
+                local previous=FarmResumeContext
+                FarmResumeContext=questReturnContext
+                ok,restored=pcall(RestoreFarmContext,shouldAbort)
+                FarmResumeContext=previous
+            end
             if ok and restored then questReturnContext=nil;return true end
             if not Core:IsAlive()then return false end
             task.wait(.25)
@@ -8141,10 +8142,10 @@ end
                     if weight then break end
                 end
             end
-            -- A weight farm still needs its tool if it is temporarily absent at capture.
-            questReturnContext.Kind="Ferramenta";questReturnContext.Tool=weight
-            questReturnContext.ToolName=weight and weight.Name or "Weight"
-            questReturnContext.RequiresWeight=true;questReturnContext.Expected=true
+            if weight then
+                questReturnContext.Kind="Ferramenta";questReturnContext.Tool=weight
+                questReturnContext.ToolName=weight.Name;questReturnContext.Expected=true
+            end
         end
         FarmQuestPaused = true
         Core.QuestFarmPaused=true
