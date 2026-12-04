@@ -8042,50 +8042,10 @@ end
         if not questReturnContext then return false end
         for attempt=1,3 do
             if shouldAbort and shouldAbort()then return false end
-            local ok,restored
-            if Core.QuestAgilityTrainingPaused then
-                -- Use Brawl's return routine without recapturing the quest treadmill.
-                local saved=questReturnContext
-                ok,restored=pcall(function()
-                    if not Core:RestoreTrainingReturn(player,saved,shouldAbort)then return false end
-                    -- A successful equip can be undone by the delayed treadmill exit.
-                    -- Keep farms paused and retain the original snapshot until checked.
-                    local verifyAt=os.clock()+2
-                    repeat
-                        if not Core:IsAlive()or(shouldAbort and shouldAbort())then return false end
-                        task.wait(.1)
-                    until os.clock()>=verifyAt
-                    if not Core:IsAlive()or(shouldAbort and shouldAbort())then return false end
-                    local char=player.Character
-                    local hum=char and char:FindFirstChildOfClass("Humanoid")
-                    local root=char and char:FindFirstChild("HumanoidRootPart")
-                    if not root or not hum or hum.Health<=0
-                        or(root.Position-saved.CFrame.Position).Magnitude>15 then return false end
-                    local belt=player:FindFirstChild("treadmillInUse")
-                    if saved.Kind=="Ferramenta"then
-                        if belt and belt.Value~=nil then return false end
-                        local tool=saved.Tool
-                        if not tool or tool.Parent~=char then
-                            tool=saved.ToolName and char:FindFirstChild(saved.ToolName)
-                        end
-                        return tool~=nil and tool:IsA("Tool")and tool.Parent==char
-                    elseif saved.Kind=="Máquina"then
-                        if belt and belt.Value~=nil then return false end
-                        return saved.Seat~=nil and saved.Seat.Parent~=nil
-                            and(hum.SeatPart~=nil or char:GetAttribute("MachineStandingMount")==true
-                                or char:GetAttribute("MachineScaleFrozen")==true)
-                    elseif saved.Kind=="Esteira"then
-                        return belt~=nil and belt.Value==saved.Belt and saved.Belt~=nil
-                            and saved.Belt.Parent~=nil
-                    end
-                    return true
-                end)
-            else
-                local previous=FarmResumeContext
-                FarmResumeContext=questReturnContext
-                ok,restored=pcall(RestoreFarmContext,shouldAbort)
-                FarmResumeContext=previous
-            end
+            local previous=FarmResumeContext
+            FarmResumeContext=questReturnContext
+            local ok,restored=pcall(RestoreFarmContext,shouldAbort)
+            FarmResumeContext=previous
             if ok and restored then questReturnContext=nil;return true end
             if not Core:IsAlive()then return false end
             task.wait(.25)
@@ -9443,6 +9403,9 @@ end
                 if boss and root and hum and hum.Health > 0 then
                     if not prepareQuestBossTeam(quest,token)then
                         setStatus("Quest de boss // time de dano não confirmado // restaurando")
+                        warn("[ARASAKA][QUEST BOSS] Falha na preparação: Ready=",
+                            QuestBossDamageTeam and QuestBossDamageTeam.Ready,
+                            "Snapshot=", QuestBossDamageTeam and QuestBossDamageTeam.Snapshot ~= nil)
                         break
                     end
                     boss,bossObject=getBossPart()
@@ -10012,6 +9975,11 @@ end
                             setStatus("Quest de boss // aguardando boss vivo // treino mantido")
                             task.wait(.5)
                         elseif acquireQuestControl() then
+                            -- Boss quests need a continuous combat window.  The normal
+                            -- Auto Boss does not dismantle its damage team every 35s.
+                            if kind == "BOSS" then
+                                questWorkDeadline = os.clock() + 300
+                            end
                             local okQuest, result, reason = pcall(runQuest, quest, token)
                             if not okQuest then
                                 warn("[ARASAKA][AUTO QUEST] " .. quest.Name .. ": " .. tostring(result))
