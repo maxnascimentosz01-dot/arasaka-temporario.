@@ -1,4 +1,3 @@
-
 local function ArasakaBoot()
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
@@ -9392,9 +9391,11 @@ end
             end
         end
         local function prepareQuestBossTeam(quest,token)
-            if questBossTeamInUse then return QuestBossDamageTeam and QuestBossDamageTeam.Ready end
-            if not QuestBossDamageTeam or QuestBossDamageTeam.Snapshot then return false end
-            if not getBossPart()then return false end
+            if not QuestBossDamageTeam or not getBossPart() then return false end
+            if questBossTeamInUse and QuestBossDamageTeam.Ready then return true end
+            -- Retentar a preparação com o mesmo snapshot. A versão antiga
+            -- devolvia false indefinidamente após uma primeira tentativa parcial.
+            if not questBossTeamInUse and QuestBossDamageTeam.Snapshot then return false end
             questBossTeamInUse=true
             local ok,result=pcall(QuestBossDamageTeam.Prepare,function()
                 return not Core:IsAlive()or not AUTO or token~=runToken or not quest.Parent
@@ -9415,18 +9416,26 @@ end
             local event = questMuscleEvent()
             local bossWeightReleased = false
             local questBossUseLeftHand = true
+            local prepareFailedSince = nil
             while AUTO and token == runToken and quest.Parent and isQuestSelected(quest) and not isComplete(quest)
                 and not BossPriorityNow() and os.clock() < questWorkDeadline do
                 local boss, bossObject = getBossPart()
                 local _, hum, root = getCharacter()
                 if boss and root and hum and hum.Health > 0 then
-                    if not prepareQuestBossTeam(quest,token)then
-                        setStatus("Quest de boss // time de dano não confirmado // restaurando")
-                        warn("[ARASAKA][QUEST BOSS] Falha na preparação: Ready=",
-                            QuestBossDamageTeam and QuestBossDamageTeam.Ready,
-                            "Snapshot=", QuestBossDamageTeam and QuestBossDamageTeam.Snapshot ~= nil)
-                        break
+                    if not prepareQuestBossTeam(quest,token) then
+                        prepareFailedSince = prepareFailedSince or os.clock()
+                        setStatus("Arcane Slayer // aguardando confirmação dos pets de dano")
+                        if os.clock() - prepareFailedSince >= 12 then
+                            warn("[ARASAKA][QUEST BOSS] Preparação não confirmada em 12s; liberando farm.",
+                                "Ready=", QuestBossDamageTeam and QuestBossDamageTeam.Ready,
+                                "Snapshot=", QuestBossDamageTeam and QuestBossDamageTeam.Snapshot ~= nil)
+                            break
+                        end
+                        -- Não restaurar time nem peso por falha transitória.
+                        task.wait(0.5)
+                        continue
                     end
+                    prepareFailedSince = nil
                     boss,bossObject=getBossPart()
                     if not boss then break end
 
@@ -12954,7 +12963,3 @@ end
 
 local bootOk, bootError = xpcall(ArasakaBoot, debug.traceback)
 if not bootOk then warn("[ARASAKA][INICIALIZAÇÃO]", bootError) end
-
-
-
-
