@@ -1,3 +1,4 @@
+
 local function ArasakaBoot()
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
@@ -9352,6 +9353,24 @@ end
             return boss.PrimaryPart or boss:FindFirstChild("HumanoidRootPart")
                 or boss:FindFirstChild("Head") or boss:FindFirstChildWhichIsA("BasePart"), boss
         end
+        -- Never interrupt the strength farm for a boss that has not been
+        -- continuously available. This check does not move, jump or equip.
+        local function bossConfirmedBeforeLeavingWeight(quest, token)
+            local firstPart, firstBoss = getBossPart()
+            if not firstPart or not firstBoss then return false end
+            local deadline = os.clock() + 2
+            while os.clock() < deadline do
+                if not AUTO or token ~= runToken or not quest.Parent
+                    or not isQuestSelected(quest) or isComplete(quest) or BossPriorityNow() then
+                    return false
+                end
+                local part, boss = getBossPart()
+                if not part or boss ~= firstBoss then return false end
+                task.wait(0.2)
+            end
+            local part, boss = getBossPart()
+            return part ~= nil and boss == firstBoss
+        end
         local questNoclipConn = nil
         local function setQuestNoclip(on)
             if on then
@@ -9453,9 +9472,15 @@ end
                     end)
                     task.wait(0.1)
                 else
+                    -- The boss despawned or the character is temporarily unavailable.
+                    -- Do not hold the farm pause for the entire combat deadline.
                     Core:SetBossInverted("EnchantQuest", false)
                     setQuestNoclip(false)
-                    task.wait(1)
+                    if not boss then
+                        setStatus("Arcane Slayer // boss ausente // retornando ao treino")
+                        break
+                    end
+                    task.wait(0.25)
                 end
             end
             Core:SetBossInverted("EnchantQuest", false)
@@ -9909,6 +9934,15 @@ end
                             if sessionOwnsFarm then releaseQuestControl() end
                             setStatus("quest de boss delegada ao Auto Boss")
                             task.wait(0.6)
+                        elseif kind == "BOSS" and not getBossPart() then
+                            -- No live boss: the quest must not own or pause the farm.
+                            if sessionOwnsFarm then
+                                releaseQuestControl("Arcane Slayer // boss ausente")
+                            end
+                            if not questReturnPending and not questBossTeamInUse then
+                                setStatus("Arcane Slayer // aguardando boss // treino liberado")
+                            end
+                            task.wait(0.5)
                         elseif os.clock() < questRetryAfter then
                             task.wait(0.4)
                         elseif blockedQuest == quest then
@@ -9971,10 +10005,12 @@ end
                                 questRetryAfter = os.clock() + QUEST_RETRY_COOLDOWN
                             end
                             if reason == "unsupported" then blockedQuest = quest end
-                        elseif kind=="BOSS"and not getBossPart()then
-                            setStatus("Quest de boss // aguardando boss vivo // treino mantido")
-                            task.wait(.5)
-                        elseif acquireQuestControl() then
+                        elseif (kind ~= "BOSS" or bossConfirmedBeforeLeavingWeight(quest, token))
+                            and getActiveQuest() == quest
+                            and (kind ~= "BOSS" or getBossPart() ~= nil)
+                            and acquireQuestControl() then
+                            -- Boss is confirmed for 2 seconds BEFORE pausing the
+                            -- strength farm, jumping, unequipping or switching pets.
                             -- Boss quests need a continuous combat window.  The normal
                             -- Auto Boss does not dismantle its damage team every 35s.
                             if kind == "BOSS" then
@@ -12918,3 +12954,7 @@ end
 
 local bootOk, bootError = xpcall(ArasakaBoot, debug.traceback)
 if not bootOk then warn("[ARASAKA][INICIALIZAÇÃO]", bootError) end
+
+
+
+
