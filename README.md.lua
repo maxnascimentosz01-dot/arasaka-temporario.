@@ -6188,6 +6188,21 @@ end)()
             end end
             return result
         end
+        local function getPetCapacity()
+            local cap=player:FindFirstChild("maxPetCapacity")
+            if cap and cap:IsA("ValueBase") and tonumber(cap.Value) then
+                return math.clamp(math.floor(tonumber(cap.Value)),1,13)
+            end
+            local slots=player:FindFirstChild("equippedPets")
+            if slots then
+                local count=0
+                for _,slot in ipairs(slots:GetChildren()) do
+                    if slot:FindFirstChild("petReference") then count+=1 end
+                end
+                if count>0 then return math.clamp(count,1,13) end
+            end
+            return MAX_EQUIPPED_PETS
+        end
         local packStats = {
             ["Omega Overlord"] = {repSpeed = 20, strength = 0, durability = 0, rebirth = 0},
             ["Swift Samurai"] = {repSpeed = 15, strength = 0, durability = 0, rebirth = 0},
@@ -6254,7 +6269,8 @@ end)()
             local folder=player:FindFirstChild("petsFolder")
             if not event or not folder or cancelled()then return false end
             api.Phase=phase;api.Wanted={};api.Note="Selecionando as cópias do Pack..."
-            local desired,wanted,rep=selectTeam(folder,phase)
+            local capacity=getPetCapacity()
+            local desired,wanted,rep=selectTeam(folder,phase,capacity)
             api.Wanted=wanted
             if #desired==0 then
                 api.Note="Sem pet compatível. Mantendo o time atual."
@@ -6273,12 +6289,12 @@ end)()
             -- Check the final team together; never wait for each individual pet.
             local function teamConfirmed()
                 local list=equipped();local actual={}
-                for _,pet in ipairs(list)do if not wanted[pet]then return false end;actual[pet]=true end
+                for _,pet in ipairs(list)do actual[pet]=true end
                 for _,pet in ipairs(desired)do if not actual[pet]then return false end end
-                return true
+                return #list<=capacity and #desired<=capacity
             end
             if not waitFor(teamConfirmed,2)then
-                api.Note="O jogo ainda não confirmou o time completo; tentando novamente.";paint();return false
+                api.Note=string.format("Pets confirmados %d/%d; aguardando o servidor.",#equipped(),capacity);paint();return false
             end
             api.Note=phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado."
             paint();return true
