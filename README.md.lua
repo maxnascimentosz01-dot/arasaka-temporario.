@@ -1784,94 +1784,6 @@ local ArasakaDev=(function()
             else update(entry,elapsed)end
         end
     end))
-    function D.Mount(tab)
-        if not D.IsOwner then return end
-        local function make(kind,props,parent)
-            local o=Instance.new(kind);o:SetAttribute("ArasakaNoTranslate",true)
-            for k,v in pairs(props)do o[k]=v end;o.Parent=parent;return o
-        end
-        local scroll=make("ScrollingFrame",{Name="DevSettingsScroll",Position=UDim2.fromOffset(12,12),Size=UDim2.new(1,-24,1,-24),BackgroundTransparency=1,BorderSizePixel=0,AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.new(),ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=6,Active=true},tab)
-        make("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},scroll)
-        local function label(value,order,height)
-            return make("TextLabel",{Text=value,LayoutOrder=order,Size=UDim2.new(1,-8,0,height),BackgroundTransparency=1,Font=Enum.Font.GothamBold,TextSize=14,TextWrapped=true,TextColor3=Color3.fromRGB(235,235,240)},scroll)
-        end
-        local function button(value,order,parent)
-            local b=make("TextButton",{Text=value,LayoutOrder=order,Size=UDim2.new(1,-8,0,42),BackgroundColor3=Color3.fromRGB(155,29,52),TextColor3=Color3.new(1,1,1),Font=Enum.Font.GothamBold,TextSize=14,BorderSizePixel=0},parent or scroll)
-            make("UICorner",{CornerRadius=UDim.new(0,8)},b);return b
-        end
-        label("PAINEL DEV // PRESAS",0,30)
-        local status=label("Conecte este painel à sua conta antes de publicar comandos.",1,50)
-        local pair=button("CONECTAR PAINEL",2)
-        local check=button("VERIFICAR CONEXÃO",3)
-        local function control()return(getgenv and getgenv()or _G).ArasakaBroadcast end
-        Core:TrackConnection("DevIdentity",pair.Activated:Connect(function()
-            local c=control();if c then local _,message=c.BeginPair();status.Text=message end
-        end))
-        Core:TrackConnection("DevIdentity",check.Activated:Connect(function()
-            task.spawn(function()local c=control();if c then local _,message=c.Check();if status.Parent then status.Text=message end end end)
-        end))
-        local nav=make("Frame",{LayoutOrder=4,Size=UDim2.new(1,-8,0,42),BackgroundTransparency=1},scroll)
-        local noticeTab=button("AVISOS",0,nav);noticeTab.Size=UDim2.new(.5,-5,1,0)
-        local restartTab=button("REINÍCIO",0,nav);restartTab.Size=UDim2.new(.5,-5,1,0);restartTab.Position=UDim2.new(.5,5,0,0)
-        local notice=make("Frame",{Name="DevNotices",LayoutOrder=5,Size=UDim2.new(1,-8,0,225),BackgroundTransparency=1},scroll)
-        local input=make("TextBox",{Name="DevNoticeMessage",Position=UDim2.fromOffset(0,0),Size=UDim2.new(1,0,0,132),Text="",PlaceholderText="Escreva o aviso para todos…",ClearTextOnFocus=false,MultiLine=true,TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,Font=Enum.Font.Gotham,TextSize=15,TextColor3=Color3.fromRGB(240,240,244),PlaceholderColor3=Color3.fromRGB(145,145,155),BackgroundColor3=Color3.fromRGB(23,23,29),BorderSizePixel=0},notice)
-        make("UICorner",{CornerRadius=UDim.new(0,8)},input)
-        make("UIPadding",{PaddingLeft=UDim.new(0,12),PaddingTop=UDim.new(0,10),PaddingRight=UDim.new(0,12)},input)
-        local preview=button("PRÉVIA SÓ PARA MIM",0,notice);preview.Position=UDim2.fromOffset(0,144)
-        local send=button("PUBLICAR AVISO PARA TODOS",0,notice);send.Position=UDim2.fromOffset(0,192)
-        notice.Size=UDim2.new(1,-8,0,240)
-        local busy=false
-        Core:TrackConnection("DevIdentity",preview.Activated:Connect(function()
-            local c=control();if c and input.Text~=""then c.ShowNotice(input.Text,8)end
-        end))
-        Core:TrackConnection("DevIdentity",send.Activated:Connect(function()
-            if busy then return end
-            local length=utf8.len(input.Text)
-            if not length or length<1 or length>600 then status.Text="Escreva uma mensagem de até 600 caracteres.";return end
-            busy=true;send.Text="PUBLICANDO…"
-            task.spawn(function()
-                local c=control();local ok,message=false,"Controle indisponível."
-                if c then ok,message=c.SendNotice(input.Text)end
-                busy=false;if send.Parent then send.Text="PUBLICAR AVISO PARA TODOS";status.Text=message end
-            end)
-        end))
-        local restart=make("Frame",{Name="DevRestart",LayoutOrder=6,Size=UDim2.new(1,-8,0,130),BackgroundTransparency=1,Visible=false},scroll)
-        local start=button("REINICIAR O SCRIPT DE TODOS",0,restart)
-        local cancel=button("CANCELAR",0,restart);cancel.Position=UDim2.fromOffset(0,52);cancel.Visible=false
-        local ticket,generation,state=nil,0,"idle"
-        local function reset()generation+=1;ticket=nil;state="idle";start.Text="REINICIAR O SCRIPT DE TODOS";cancel.Visible=false end
-        Core:TrackConnection("DevIdentity",noticeTab.Activated:Connect(function()notice.Visible=true;restart.Visible=false end))
-        Core:TrackConnection("DevIdentity",restartTab.Activated:Connect(function()notice.Visible=false;restart.Visible=true end))
-        Core:TrackConnection("DevIdentity",cancel.Activated:Connect(function()reset();status.Text="Nenhum reinício enviado."end))
-        Core:TrackConnection("DevIdentity",start.Activated:Connect(function()
-            if state=="waiting"or state=="sending"then return end
-            if state=="idle"then
-                state="waiting";generation+=1;local run=generation
-                task.spawn(function()
-                    local c=control();local arm,err
-                    if c then arm,err=c.ArmRestart()end
-                    if run~=generation or not start.Parent then return end
-                    if not arm then reset();status.Text=err or"Conecte o painel primeiro.";return end
-                    ticket=arm.ticket;cancel.Visible=true
-                    for seconds=5,1,-1 do
-                        if generation~=run or not start.Parent then return end
-                        start.Text="AGUARDE "..seconds.."s PARA CONFIRMAR";task.wait(1)
-                    end
-                    if generation~=run or not start.Parent then return end
-                    state="confirm";start.Text="CONFIRMAR REINÍCIO GERAL"
-                    task.delay(20,function()if generation==run and state=="confirm"then reset();status.Text="Confirmação expirada."end end)
-                end)
-            else
-                state="sending";local chosen=ticket
-                task.spawn(function()
-                    local c=control();local ok,message=false,"Controle indisponível."
-                    if c then ok,message=c.ConfirmRestart(chosen)end
-                    if start.Parent then reset();status.Text=message end
-                end)
-            end
-        end))
-    end
-
     return D
 end)()
 
@@ -4536,11 +4448,7 @@ end
 MountRanking(abas["Ranking"].container,Core,player,"Premium")
 end)()
 
-    if ArasakaDev.IsOwner then
-        tabIcons["Dev"]="🛠️"
-        local devTab=CriarAba("Dev","DEV • PRESAS")
-        ArasakaDev.Mount(devTab)
-    end
+    
     tabIcons["Créditos"]="❤️"
     ;(function()
         local creditsTab=CriarAba("Créditos","CRÉDITOS")
@@ -5374,13 +5282,12 @@ end)()
         Boss3 = true, 
         Boss4 = true, 
         Boss5 = true, 
-        Admin = true, 
     }
     local function isBossAllowedBySelection(bossName)
         if bossName == "Boss6" then
             return true 
         elseif bossName == "BossAdmin" or bossName == "BossRainbow" then
-            return BossSelection.Admin == true
+            return false
         end
         return BossSelection[bossName] == true
     end
@@ -6220,12 +6127,29 @@ end)()
             ["Mythic Boss Pet"] = {repSpeed = 10, strength = 20, durability = 0, rebirth = 0},
             ["Inferno Drake"] = {repSpeed = 40, strength = 0, durability = 0, rebirth = 0},
         }
+        local function petStats(pet)
+            local base=packStats[pet.Name] or {repSpeed=0,strength=0,durability=0,rebirth=0}
+            local result={repSpeed=base.repSpeed or 0,strength=base.strength or 0,
+                durability=base.durability or 0,rebirth=base.rebirth or 0}
+            local perks=pet:FindFirstChild("perksFolder")
+            if perks then
+                local function read(name)
+                    local value=perks:FindFirstChild(name)
+                    return value and value:IsA("ValueBase") and tonumber(value.Value) or nil
+                end
+                result.repSpeed=math.max(result.repSpeed,read("repTimeBoostPercent") or 0)
+                result.strength=math.max(result.strength,read("strengthGainPercent") or read("strength") or 0)
+                result.durability=math.max(result.durability,read("durabilityGainPercent") or read("durability") or 0)
+                result.rebirth=math.max(result.rebirth,read("rebirthGainPercent") or read("rebirth") or 0)
+            end
+            return result
+        end
         local function selectTeam(folder,phase,capacity)
             local pool,team,chosen,rep = {},{},{},0
             for _,tier in ipairs(folder:GetChildren()) do
                 for _,pet in ipairs(tier:GetChildren()) do
-                    local stats = packStats[pet.Name]
-                    if stats and pet:IsA("StringValue") then
+                    local stats = petStats(pet)
+                    if pet:IsA("StringValue") and (stats.repSpeed>0 or stats.strength>0 or stats.durability>0 or stats.rebirth>0) then
                         table.insert(pool,{pet=pet,rep=stats.repSpeed,score=stats.strength+stats.durability,
                             rebirth=stats.rebirth,index=#pool+1})
                     end
@@ -6239,7 +6163,7 @@ end)()
                 end)
                 for _,item in ipairs(pool) do
                     if #team>=capacity then break end
-                    if item[key]>0 and not chosen[item.pet] and (key~="rep" or rep<100) then
+                    if item[key]>0 and not chosen[item.pet] then
                         chosen[item.pet]=true
                         table.insert(team,item.pet)
                         rep+=item.rep
@@ -6248,7 +6172,6 @@ end)()
             end
             if phase=="TREINO" then
                 pick("rep")
-                pick("score")
             elseif phase=="REBIRTH" then
                 pick("rebirth")
             end
@@ -6278,7 +6201,10 @@ end)()
             local capacity=getPetCapacity()
             local eligible=0
             for _,tier in ipairs(folder:GetChildren()) do
-                for _,pet in ipairs(tier:GetChildren()) do if packStats[pet.Name] and pet:IsA("StringValue") then eligible+=1 end end
+                for _,pet in ipairs(tier:GetChildren()) do
+                    local stats=petStats(pet)
+                    if pet:IsA("StringValue") and (phase=="REBIRTH" and stats.rebirth>0 or phase=="TREINO" and (stats.repSpeed>0 or stats.strength>0 or stats.durability>0)) then eligible+=1 end
+                end
             end
             capacity=math.min(capacity,eligible)
             local desired,wanted,rep=selectTeam(folder,phase,capacity)
@@ -6287,19 +6213,27 @@ end)()
                 api.Note="Sem pet compatível. Mantendo o time atual."
                 paint();return not cancelled()
             end
-            -- Send requests immediately; confirm only the resulting server state.
-            for _,pet in ipairs(equipped())do
+            -- Auras use separate slots; this routine only changes equippedPets.
+            local function request(action,pet)
                 if cancelled()then return false end
-                if not wanted[pet]then pcall(function()event:FireServer("unequipPet",pet)end)end
+                local ok=pcall(function()event:FireServer(action,pet)end)
+                return ok
+            end
+            local function pacedRequest(action,pet)
+                if not request(action,pet)then return false end
+                return true
+            end
+            for _,pet in ipairs(equipped())do
+                if not wanted[pet] and not pacedRequest("unequipPet",pet)then return false end
             end
             if not waitFor(function()
                 for _,pet in ipairs(equipped())do if not wanted[pet]then return false end end
                 return true
-            end,1)then api.Note="Aguardando liberar os slots atuais.";paint();return false end
+            end,.6)then api.Note="Aguardando liberar os slots atuais.";paint();return false end
             local current={};for _,pet in ipairs(equipped())do current[pet]=true end
             for _,pet in ipairs(desired)do
                 if cancelled()then return false end
-                if not current[pet]then pcall(function()event:FireServer("equipPet",pet)end)end
+                if not current[pet]then pacedRequest("equipPet",pet)end
             end
             local function teamConfirmed()
                 local list=equipped();local actual={}
@@ -6307,14 +6241,25 @@ end)()
                 for _,pet in ipairs(desired)do if not actual[pet]then return false end end
                 return #list==#desired
             end
-            if not waitFor(teamConfirmed,.25)then
+            if not waitFor(teamConfirmed,.35)then
+                for attempt=1,2 do
+                    local actualNow={};for _,pet in ipairs(equipped())do actualNow[pet]=true end
+                    local missing=0
+                    for _,pet in ipairs(desired)do if not actualNow[pet]then
+                        missing+=1
+                        if not pacedRequest("equipPet",pet)then return false end
+                    end end
+                    if missing==0 or waitFor(teamConfirmed,0.25)then break end
+                end
+            end
+            if not teamConfirmed()then
                 -- Some servers expose an empty extra slot. Proceed with the confirmed
                 -- team instead of retrying the impossible requested count forever.
                 local actual,actualRep={},0
                 for _,pet in ipairs(equipped())do
                     if wanted[pet]then
                         actual[pet]=true
-                        local stats=packStats[pet.Name];actualRep+=stats and stats.repSpeed or 0
+                    local stats=petStats(pet);actualRep+=stats.repSpeed or 0
                     else api.Note="Aguardando remover pets da fase anterior.";paint();return false end
                 end
                 local requiredRep=math.min(100,rep)
@@ -6363,7 +6308,7 @@ end)()
                     local ready = Core:GetFarmRebirthProgress(player)
                     if isAlive() and overlordRebirthActive and ready then
                         while isAlive() and overlordRebirthActive and Core:GetFarmRebirthProgress(player)
-                            and not equipRebirthPetsOverlord(isAlive) do task.wait(1) end
+                            and not equipRebirthPetsOverlord(isAlive) do task.wait(0.1) end
                         if not isAlive() or not overlordRebirthActive or not Core:GetFarmRebirthProgress(player) then continue end
                         local startR = rebirthsVal.Value
                         local rebirthRemote = getRebirthRemote()
@@ -7645,15 +7590,15 @@ end
     end
     local function refreshBossConfigButtonText()
         local count = 0
-        for _, key in ipairs({"Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "Admin"}) do
+        for _, key in ipairs({"Boss1", "Boss2", "Boss3", "Boss4", "Boss5"}) do
             if BossSelection[key] then count += 1 end
         end
-        if count == 6 then
+        if count == 5 then
             btnBossConfig.Text = "CONFIGURAR BOSSES ⚙️ // TODOS"
         elseif count == 0 then
             btnBossConfig.Text = "CONFIGURAR BOSSES ⚙️ // NENHUM"
         else
-            btnBossConfig.Text = string.format("CONFIGURAR BOSSES ⚙️ // %d/6", count)
+            btnBossConfig.Text = string.format("CONFIGURAR BOSSES ⚙️ // %d/5", count)
         end
     end
     local function openBossSelectionMenu()
@@ -7745,7 +7690,6 @@ end
             {key = "Boss3", label = "ÉPICO", internal = "Boss3"},
             {key = "Boss4", label = "LENDÁRIO", internal = "Boss4"},
             {key = "Boss5", label = "MÍSTICO", internal = "Boss5"},
-            {key = "Admin", label = "ADMIN", internal = "BossAdmin / BossRainbow"},
         }
         local rowButtons = {}
         local function repaintRow(row, button, status)
@@ -11812,6 +11756,31 @@ end)()
     btnMelhorPing.Text = "PROCURAR MELHOR PING 📡"
     local testPrefsFile = "Arasaka_Premium_Crystal_Test_" .. tostring(player.UserId) .. ".json"
     local testPrefs = {saveConfig = true, autoRejoin = false}
+    local rejoinStateFile="Arasaka_Rejoin_State_"..tostring(player.UserId)..".json"
+    local function captureRejoinState()
+        local bosses={};for name,value in pairs(BossSelection)do bosses[name]=value==true end
+        local char=player.Character;local root=char and char:FindFirstChild("HumanoidRootPart")
+        local position=root and {root.CFrame:GetComponents()}or nil
+        return {version=1,pending=true,userId=player.UserId,placeId=game.PlaceId,position=position,
+            jobId=tostring(game.JobId),savedAt=os.time(),bosses=bosses,
+            farms={boss=autoFarmActive,bossMode=bossEventMode,target=targetRebirthActive,
+                targetValue=targetRebirthValue,custom=customRebirthActive,reps=autoRepsActive,
+                unified=autoUnifiedFarmActive,pack=overlordRebirthActive,farmOp=farmOpActive,
+                mainStrength=mainStrengthOpActive,controlledCycle=farmOpControlledCycle,locked=travarLocalActive}}
+    end
+    local function saveRejoinState()
+        if type(writefile)~="function"then return false end
+        local ok=pcall(function()writefile(rejoinStateFile,HttpService:JSONEncode(captureRejoinState()))end)
+        if testPrefs.saveConfig and type(SalvarConfiguracaoPets)=="function"then pcall(SalvarConfiguracaoPets)end
+        return ok
+    end
+    local savedRejoinState
+    if type(readfile)=="function"then pcall(function()
+        if type(isfile)=="function"and not isfile(rejoinStateFile)then return end
+        local data=HttpService:JSONDecode(readfile(rejoinStateFile))
+        if type(data)=="table"and data.pending==true and tonumber(data.userId)==player.UserId
+            and tonumber(data.placeId)==game.PlaceId and os.time()-(tonumber(data.savedAt)or 0)<180 then savedRejoinState=data end
+    end)end
     local function saveTestPrefs()
         if type(writefile) ~= "function" then return false end
         local ok = pcall(function()
@@ -11844,22 +11813,68 @@ end)()
     end)
     btnAutoRejoin.Activated:Connect(function()
         testPrefs.autoRejoin = not testPrefs.autoRejoin
-        if testPrefs.saveConfig then saveTestPrefs() end
+        local saved=saveTestPrefs()
         updateTestButtons()
+        if not saved then warn("[ARASAKA][REJOIN] Nao foi possivel salvar a preferencia")end
     end)
-    local rejoinPending = false
-    local function requestAutoRejoin()
-        if not testPrefs.autoRejoin or rejoinPending then return end
-        rejoinPending = true
-        task.spawn(function()
-            task.wait(3)
-            local ok,err = pcall(function()
-                TeleportService:Teleport(game.PlaceId, player)
-            end)
+    local rejoinPending,rejoinRetryCount=false,0
+    local requestAutoRejoin
+    local function restoreSavedFarms(state)
+        local farms=type(state.farms)=="table"and state.farms or{}
+        if type(state.position)=="table"and #state.position==12 then
+            local deadline=os.clock()+10;local root
+            repeat local char=player.Character;root=char and char:FindFirstChild("HumanoidRootPart");if not root then task.wait(.1)end until root or os.clock()>=deadline
+            if root then pcall(function()root.CFrame=CFrame.new(table.unpack(state.position));root.AssemblyLinearVelocity=Vector3.zero;root.AssemblyAngularVelocity=Vector3.zero end)end
+        end
+        if type(state.bosses)=="table"then for name,value in pairs(state.bosses)do if BossSelection[name]~=nil then BossSelection[name]=value==true end end end
+        farmOpControlledCycle=farms.controlledCycle~=false
+        if farms.reps then autoRepsActive=true;btnRepsOnly.Text="MY FORCA: ON";startAutoRepsWorker()end
+        if farms.unified then autoUnifiedFarmActive=true;btnUnifiedFarm.Text="FORCA + REBIRTH: ON";startUnifiedFarmWorker()end
+        if farms.target and tonumber(farms.targetValue)and tonumber(farms.targetValue)>0 then
+            targetRebirthValue=tonumber(farms.targetValue);targetRebirthActive=true
+            targetRebirthButton.Text="AUTO REBIRTH TARGET: ON";startTargetRebirthWorker()
+        end
+        if farms.custom then customRebirthActive=true;btnCustomRebirthToggle.Text="CUSTOM REBIRTH AUTO: ON";startCustomRebirthWorker()end
+        if farms.pack then overlordRebirthActive=true;PackTeam.SetActive(true);startOverlordWorker()end
+        if farms.farmOp then farmOpActive=true;btnFarmOp.Text="CICLO CONTROLADOR: ON";startFarmOp()end
+        if farms.mainStrength then mainStrengthOpActive=true;btnMainStrengthOp.Text="MAX FORCA: ON";startMainStrengthOp()end
+        if farms.locked then
+            local char=player.Character;local root=char and char:FindFirstChild("HumanoidRootPart")
+            if root then travarLocalActive=true;lockedCFrame=root.CFrame;btnTravarLocal.Text="TRAVAR LOCAL: ON";lockConnection=RunService.RenderStepped:Connect(function()
+                local c=player.Character;local r=c and c:FindFirstChild("HumanoidRootPart")
+                if not travarLocalActive or not Core:IsAlive()then if lockConnection then lockConnection:Disconnect();lockConnection=nil end;return end
+                if r and lockedCFrame then r.CFrame=lockedCFrame;r.AssemblyLinearVelocity=Vector3.zero;r.AssemblyAngularVelocity=Vector3.zero end
+            end)end
+        end
+        if farms.boss then bossEventMode=type(farms.bossMode)=="string"and farms.bossMode or"Normal";toggleBossMode(bossEventMode)end
+    end
+    local function launchRejoin(isAutomatic)
+        if rejoinPending then return end
+        local saved=saveRejoinState()
+        if not saved then warn("[ARASAKA][REJOIN] writefile indisponivel; a farm pode nao ser restaurada")end
+        rejoinPending=true;btnRejoin.Text=saved and"CONFIG SALVA // REENTRANDO..."or"REENTRANDO // SEM SAVE"
+        btnRejoin.BackgroundColor3=Color3.fromRGB(125,25,25)
+        task.delay(isAutomatic and 3 or .15,function()
+            local ok,err=pcall(function()TeleportService:Teleport(game.PlaceId,player)end)
             if not ok then
-                warn("[ARASAKA][AUTO REJOIN] Falhou: ", err)
-                rejoinPending = false
+                rejoinPending=false;warn("[ARASAKA][REJOIN] Falhou: ",err);btnRejoin.Text="FALHA NO REJOIN"
+                if isAutomatic and rejoinRetryCount<3 then task.delay(1,function()if requestAutoRejoin then requestAutoRejoin()end end)end
             end
+        end)
+    end
+    requestAutoRejoin=function()
+        if not testPrefs.autoRejoin or rejoinPending then return end
+        rejoinRetryCount+=1;launchRejoin(true)
+    end
+    if savedRejoinState and savedRejoinState.jobId~=tostring(game.JobId)then
+        task.delay(.25,function()
+            local ok,err=pcall(restoreSavedFarms,savedRejoinState)
+            if ok then
+                savedRejoinState.pending=false;savedRejoinState.restoredJobId=tostring(game.JobId)
+                pcall(function()writefile(rejoinStateFile,HttpService:JSONEncode(savedRejoinState))end)
+                btnRejoin.Text="REJOIN CONFIRMADO // FARM RETOMADA";btnRejoin.BackgroundColor3=Color3.fromRGB(40,160,40)
+                rejoinPending=false;rejoinRetryCount=0
+            else warn("[ARASAKA][REJOIN RESTORE] Falhou: ",err);btnRejoin.Text="REJOIN OK // FARM PENDENTE"end
         end)
     end
     pcall(function()
@@ -11874,6 +11889,12 @@ end)()
             end
         end
     end)
+    pcall(function()Core:TrackConnection("UI",TeleportService.TeleportInitFailed:Connect(function(failedPlayer,result,message)
+        if failedPlayer~=player or not rejoinPending then return end
+        rejoinPending=false;btnRejoin.Text="FALHA NO REJOIN // "..tostring(result);btnRejoin.BackgroundColor3=Color3.fromRGB(180,30,30)
+        warn("[ARASAKA][REJOIN] Teleporte recusado:",result,message)
+        if testPrefs.autoRejoin and rejoinRetryCount<3 then task.delay(1,requestAutoRejoin)end
+    end))end)
     local serverHopBusy = false
     local function IrServidorMenosCheio()
         if serverHopBusy then return end
@@ -11962,23 +11983,9 @@ end)()
         ProcurarServidorMelhorPing()
     end)
     btnRejoin.Activated:Connect(function()
-        playClickSound()
-        if (ArasakaI18n.Sources[btnRejoin] or btnRejoin.Text) == "REENTRANDO..." then return end
-        btnRejoin.Text = "REENTRANDO..."
-        btnRejoin.BackgroundColor3 = Color3.fromRGB(125, 25, 25)
-        task.delay(0.15, function()
-            local ok = pcall(function()
-                TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
-            end)
-            if not ok and btnRejoin and btnRejoin.Parent then
-                btnRejoin.Text = "FALHA NO REJOIN"
-                task.wait(1.5)
-                if btnRejoin and btnRejoin.Parent then
-                    btnRejoin.Text = "REJOIN 🔄"
-                    btnRejoin.BackgroundColor3 = Color3.fromRGB(180, 30, 30)
-                end
-            end
-        end)
+    	playClickSound()
+    	if rejoinPending then return end
+    	launchRejoin(false)
     end)
     Core:StartWorker("UI.FortuneWheel", function(isAlive)
         while isAlive() do
@@ -12930,127 +12937,5 @@ print("Velocidade é poder. Poder é Arasaka")
  
 
 end
-do
-    local env=(getgenv and getgenv())or _G
-    if env.ArasakaBroadcast then env.ArasakaBroadcast.Alive=false end
-    if env.ArasakaRestartControl then env.ArasakaRestartControl.Alive=false end
-    local Players=game:GetService("Players");local p=Players.LocalPlayer
-    local Http=game:GetService("HttpService");local Tween=game:GetService("TweenService")
-    local C={Alive=true,Authorized=false,Base="https://arasaka-avisos-1121.bentpancake1.chatgpt.site",OwnerId=2391832464}
-    env.ArasakaBroadcast=C
-    env.ArasakaBroadcastSeen=env.ArasakaBroadcastSeen or{ids={},order={}}
-    local seen=env.ArasakaBroadcastSeen
-    local function remember(id)
-        if seen.ids[id]then return false end
-        seen.ids[id]=true;table.insert(seen.order,id)
-        if #seen.order>200 then seen.ids[table.remove(seen.order,1)]=nil end
-        return true
-    end
-    local function sendHTTP(path,body,auth)
-        local fn=request or http_request or(syn and syn.request)
-        if type(fn)~="function"then return nil,"Seu executor não oferece conexão HTTP."end
-        local headers={['Content-Type']='application/json'}
-        if auth and env.ArasakaDevSessionToken then headers.Authorization="Bearer "..env.ArasakaDevSessionToken end
-        local ok,r=pcall(fn,{Url=C.Base..path,Method=body and"POST"or"GET",Headers=headers,Body=body and Http:JSONEncode(body)or nil,Timeout=15})
-        if not ok or type(r)~="table"then return nil,"Servidor indisponível."end
-        local decoded,data=pcall(Http.JSONDecode,Http,r.Body or"")
-        if not decoded or type(data)~="table"then return nil,"Resposta inválida do servidor."end
-        if tonumber(r.StatusCode)~=200 then
-            if tonumber(r.StatusCode)==401 then C.Authorized=false end
-            return nil,data.error or"Não foi possível enviar."
-        end
-        return data
-    end
-    function C.BeginPair()
-        if p.UserId~=C.OwnerId then return false,"Acesso restrito."end
-        env.ArasakaDevSessionToken=env.ArasakaDevSessionToken or(Http:GenerateGUID(false)..Http:GenerateGUID(false))
-        local url=C.Base.."/admin#device="..env.ArasakaDevSessionToken
-        if setclipboard then local ok=pcall(setclipboard,url);if ok then return true,"Link copiado. Abra no navegador, entre com sua conta e autorize este painel."end end
-        return false,"Não foi possível copiar o link neste executor."
-    end
-    function C.Check()
-        if p.UserId~=C.OwnerId then return false,"Acesso restrito."end
-        local data,err=sendHTTP('/api/dev/session',nil,true)
-        C.Authorized=data and data.ok==true or false
-        return C.Authorized,C.Authorized and"Painel conectado à sua conta."or(err or"Conecte o painel primeiro.")
-    end
-    function C.SendNotice(message)
-        if p.UserId~=C.OwnerId then return false,"Acesso restrito."end
-        local data,err=sendHTTP('/api/dev/notice',{message=message,duration=8},true)
-        return data and data.ok==true or false,data and"Aviso publicado para Grátis e Premium."or err
-    end
-    function C.ArmRestart()
-        if p.UserId~=C.OwnerId then return nil,"Acesso restrito."end
-        return sendHTTP('/api/dev/restart/arm',{},true)
-    end
-    function C.ConfirmRestart(ticket)
-        if p.UserId~=C.OwnerId then return false,"Acesso restrito."end
-        local data,err=sendHTTP('/api/dev/restart/confirm',{ticket=ticket},true)
-        return data and data.ok==true or false,data and"Reinício publicado para os scripts atualizados."or err
-    end
-    function C.ShowNotice(message,duration)
-        local parent=(gethui and gethui())or p:FindFirstChildOfClass("PlayerGui")
-        if not parent then return end
-        local old=parent:FindFirstChild("ArasakaAdminNotice");if old then old:Destroy()end
-        local function make(kind,props,into)
-            local o=Instance.new(kind);o:SetAttribute("ArasakaNoTranslate",true)
-            if o:IsA("GuiBase2d")then o.AutoLocalize=false end
-            for k,v in pairs(props)do o[k]=v end;o.Parent=into;return o
-        end
-        local width=math.min(500,math.max(220,workspace.CurrentCamera.ViewportSize.X-28))
-        local bounds=game:GetService("TextService"):GetTextSize(message,14,Enum.Font.Gotham,Vector2.new(width-90,1000))
-        local height=math.max(92,math.min(260,bounds.Y+61))
-        local gui=make("ScreenGui",{Name="ArasakaAdminNotice",ResetOnSpawn=false,IgnoreGuiInset=false,DisplayOrder=10000},parent)
-        local box=make("Frame",{AnchorPoint=Vector2.new(.5,0),Position=UDim2.new(.5,0,0,-height-12),Size=UDim2.fromOffset(width,height),BackgroundColor3=Color3.fromRGB(19,22,25),BorderSizePixel=0},gui)
-        make("UICorner",{CornerRadius=UDim.new(0,16)},box)
-        make("UIStroke",{Color=Color3.fromRGB(62,69,74),Thickness=1,Transparency=.3},box)
-        make("ImageLabel",{Position=UDim2.fromOffset(15,17),Size=UDim2.fromOffset(42,42),BackgroundTransparency=1,Image="rbxassetid://132397224962668",ScaleType=Enum.ScaleType.Fit},box)
-        make("TextLabel",{Position=UDim2.fromOffset(72,13),Size=UDim2.fromOffset(76,22),BackgroundTransparency=1,Text="Arasaka",Font=Enum.Font.GothamBold,TextSize=16,TextColor3=Color3.fromRGB(245,245,247),TextXAlignment=Enum.TextXAlignment.Left},box)
-        local badge=make("Frame",{Position=UDim2.fromOffset(145,18),Size=UDim2.fromOffset(14,14),BackgroundTransparency=1},box)
-        for angle=0,135,45 do make("Frame",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),Size=UDim2.fromOffset(10,10),Rotation=angle,BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(29,155,240)},badge)end
-        make("Frame",{Position=UDim2.fromOffset(3,7),Size=UDim2.fromOffset(4,2),Rotation=45,BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),ZIndex=3},badge)
-        make("Frame",{Position=UDim2.fromOffset(6,6),Size=UDim2.fromOffset(6,2),Rotation=-45,BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),ZIndex=3},badge)
-        local bodyScroll=make("ScrollingFrame",{Position=UDim2.fromOffset(72,39),Size=UDim2.new(1,-90,1,-48),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.fromOffset(0,bounds.Y+4),ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=3,Active=true},box)
-        make("TextLabel",{Position=UDim2.fromOffset(0,0),Size=UDim2.new(1,-5,0,bounds.Y+4),BackgroundTransparency=1,Text=message,RichText=false,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top,TextXAlignment=Enum.TextXAlignment.Left,Font=Enum.Font.Gotham,TextSize=14,TextColor3=Color3.fromRGB(215,221,224)},bodyScroll)
-        local close=make("TextButton",{Position=UDim2.new(1,-28,0,8),Size=UDim2.fromOffset(22,22),BackgroundTransparency=1,Text="×",TextSize=18,Font=Enum.Font.Gotham,TextColor3=Color3.fromRGB(170,177,183)},box)
-        close.Activated:Connect(function()gui:Destroy()end)
-        Tween:Create(box,TweenInfo.new(.45,Enum.EasingStyle.Quint,Enum.EasingDirection.Out),{Position=UDim2.new(.5,0,0,12)}):Play()
-        task.delay(math.clamp(duration or 8,5,20),function()
-            if not gui.Parent then return end
-            local leave=Tween:Create(box,TweenInfo.new(.3,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Position=UDim2.new(.5,0,0,-height-12)})
-            leave:Play();task.delay(.35,function()if gui.Parent then gui:Destroy()end end)
-        end)
-    end
-    task.spawn(function()
-        local initialized=false;local lastRestart
-        while C.Alive do
-            local data=sendHTTP('/api/state')
-            if not C.Alive then return end
-            if data and data.protocol=='arasaka-broadcast-1'and type(data.now)=='number'then
-                local notice=data.notice
-                if type(notice)=='table'and type(notice.id)=='string'and type(notice.message)=='string'and #notice.message<=2400
-                    and type(notice.issuedAt)=='number'and type(notice.expiresAt)=='number'
-                    and notice.issuedAt<=data.now and notice.expiresAt>data.now and notice.expiresAt-notice.issuedAt<=300000 and remember(notice.id)then
-                    pcall(C.ShowNotice,notice.message,notice.duration)
-                end
-                local command=data.restart
-                if type(command)=='table'and command.kind=='restart-script'and type(command.id)=='string'then
-                    if not initialized then lastRestart=command.id
-                    elseif command.id~=lastRestart then
-                        lastRestart=command.id
-                        if type(command.issuedAt)=='number'and type(command.expiresAt)=='number'and command.issuedAt<=data.now
-                            and command.expiresAt>data.now and command.expiresAt-command.issuedAt<=120000 and remember(command.id)then
-                            task.spawn(function()local ok,err=pcall(ArasakaBoot);if not ok then warn('[ARASAKA RESTART]',err)end end)
-                        end
-                    end
-                end
-                initialized=true
-            end
-            local deadline=os.clock()+15
-            repeat task.wait(1)until not C.Alive or os.clock()>=deadline
-        end
-    end)
-end
-
 local bootOk, bootError = xpcall(ArasakaBoot, debug.traceback)
 if not bootOk then warn("[ARASAKA][INICIALIZAÇÃO]", bootError) end
