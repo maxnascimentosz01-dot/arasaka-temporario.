@@ -6303,23 +6303,28 @@ end)()
         Core:StartWorker("Farms.Overlord", function(isAlive)
             Core:BeginFarmTraining(player)
             while isAlive() and overlordRebirthActive do
-                if not equipFarmingPetsOverlord(isAlive)then task.wait(.5);continue end
+                if not equipFarmingPetsOverlord(isAlive)then task.wait(1);continue end
                 local _, targetStr, rebirthsVal, strengthVal = Core:GetFarmRebirthProgress(player)
                 if targetStr and rebirthsVal and strengthVal then
                     local repsBurst = player.MembershipType == Enum.MembershipType.Premium and 6 or 12
-                    while isAlive() and overlordRebirthActive and not Core:GetFarmRebirthProgress(player) do
+                    while isAlive() and overlordRebirthActive do
+                        local ready, liveTarget, liveRebirths, liveStrength = Core:GetFarmRebirthProgress(player)
+                        if not liveTarget or not liveRebirths or not liveStrength then break end
+                        targetStr, rebirthsVal, strengthVal = liveTarget, liveRebirths, liveStrength
+                        if ready then break end
                         Core:TrainRebirthStep(player, repsBurst)
                         task.wait(0.01)
                     end
-                    if isAlive() and overlordRebirthActive and Core:GetFarmRebirthProgress(player) then
+                    local ready = Core:GetFarmRebirthProgress(player)
+                    if isAlive() and overlordRebirthActive and ready then
                         while isAlive() and overlordRebirthActive and Core:GetFarmRebirthProgress(player)
-                            and not equipRebirthPetsOverlord(isAlive) do task.wait(.5) end
+                            and not equipRebirthPetsOverlord(isAlive) do task.wait(1) end
                         if not isAlive() or not overlordRebirthActive or not Core:GetFarmRebirthProgress(player) then continue end
                         local startR = rebirthsVal.Value
                         local rebirthRemote = getRebirthRemote()
                         repeat
                             Core:RequestFarmRebirth(player, rebirthRemote)
-                            task.wait(0.01)
+                            task.wait(0.1)
                         until rebirthsVal.Value > startR or not overlordRebirthActive or not isAlive()
 
                     end
