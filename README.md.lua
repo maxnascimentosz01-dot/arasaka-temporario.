@@ -6258,7 +6258,7 @@ end)()
             local list=equipped();local compatible=0
             for _,pet in ipairs(list)do if api.Wanted[pet]then compatible+=1 end end
             local shown=overlordRebirthActive and compatible or #list
-            status.Text=string.format("PACK // %s // pets confirmados: %d/%d\nTotal equipado: %d // %s",api.Phase,shown,13,#list,api.Note)
+            status.Text=string.format("PACK // %s // pets confirmados: %d\nTotal equipado: %d // %s",api.Phase,shown,#list,api.Note)
         end
         function api.SetActive(active)
             if not active then api.Phase="Desligado";api.Wanted={};api.Note=""end;paint()
@@ -6287,28 +6287,45 @@ end)()
                 api.Note="Sem pet compatível. Mantendo o time atual."
                 paint();return not cancelled()
             end
-            -- Send the whole team in order, without yielding between pets.
+            -- Mirror Silence: space server requests so the last pet is not dropped.
             for _,pet in ipairs(equipped())do
                 if cancelled()then return false end
-                if not wanted[pet]then event:FireServer("unequipPet",pet)end
+                if not wanted[pet]then pcall(function()event:FireServer("unequipPet",pet)end);task.wait(.02)end
             end
+            if not waitFor(function()
+                for _,pet in ipairs(equipped())do if not wanted[pet]then return false end end
+                return true
+            end,1)then api.Note="Aguardando liberar os slots atuais.";paint();return false end
             local current={};for _,pet in ipairs(equipped())do current[pet]=true end
             for _,pet in ipairs(desired)do
                 if cancelled()then return false end
-                if not current[pet]then event:FireServer("equipPet",pet)end
+                if not current[pet]then pcall(function()event:FireServer("equipPet",pet)end);task.wait(.02)end
             end
-            -- Check the final team together; never wait for each individual pet.
-            local expectedCapacity=#desired
             local function teamConfirmed()
                 local list=equipped();local actual={}
-                for _,pet in ipairs(list)do actual[pet]=true end
+                for _,pet in ipairs(list)do if wanted[pet]then actual[pet]=true else return false end end
                 for _,pet in ipairs(desired)do if not actual[pet]then return false end end
-                return #list==expectedCapacity and expectedCapacity<=capacity
+                return #list==#desired
             end
-            if not waitFor(teamConfirmed,2)then
-                api.Note=string.format("Pets confirmados %d/%d nesta fase.",#equipped(),expectedCapacity);paint();return false
+            if not waitFor(teamConfirmed,3)then
+                -- Some servers expose an empty extra slot. Proceed with the confirmed
+                -- team instead of retrying the impossible requested count forever.
+                local actual,actualRep={},0
+                for _,pet in ipairs(equipped())do
+                    if wanted[pet]then
+                        actual[pet]=true
+                        local stats=packStats[pet.Name];actualRep+=stats and stats.repSpeed or 0
+                    else api.Note="Aguardando remover pets da fase anterior.";paint();return false end
+                end
+                local requiredRep=math.min(100,rep)
+                if #equipped()==0 or (phase=="TREINO" and actualRep<requiredRep)then
+                    api.Note=string.format("Time parcial %d/%d; aguardando confirmacao suficiente.",#equipped(),#desired);paint();return false
+                end
+                api.Wanted=actual
+                api.Note=string.format("Servidor confirmou %d de %d pets; usando o time confirmado.",#equipped(),#desired)
+            else
+                api.Note=phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado."
             end
-            api.Note=phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado."
             paint();return true
         end
         Core:StartWorker("Farms.PackPetStatus",function(alive)
