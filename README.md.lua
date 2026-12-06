@@ -6268,7 +6268,7 @@ end)()
             local function cancelled()return not Core:IsAlive()or not overlordRebirthActive or(alive and not alive())end
             local function waitFor(check,seconds)
                 local finish=os.clock()+seconds
-                repeat if cancelled()then return false end;if check()then return true end;task.wait(.05)until os.clock()>=finish
+                repeat if cancelled()then return false end;if check()then return true end;task.wait(.01)until os.clock()>=finish
                 return not cancelled()and check()
             end
             local events=ReplicatedStorage:FindFirstChild("rEvents");local event=events and events:FindFirstChild("equipPetEvent")
@@ -6287,10 +6287,10 @@ end)()
                 api.Note="Sem pet compatível. Mantendo o time atual."
                 paint();return not cancelled()
             end
-            -- Mirror Silence: space server requests so the last pet is not dropped.
+            -- Send requests immediately; confirm only the resulting server state.
             for _,pet in ipairs(equipped())do
                 if cancelled()then return false end
-                if not wanted[pet]then pcall(function()event:FireServer("unequipPet",pet)end);task.wait(.02)end
+                if not wanted[pet]then pcall(function()event:FireServer("unequipPet",pet)end)end
             end
             if not waitFor(function()
                 for _,pet in ipairs(equipped())do if not wanted[pet]then return false end end
@@ -6299,7 +6299,7 @@ end)()
             local current={};for _,pet in ipairs(equipped())do current[pet]=true end
             for _,pet in ipairs(desired)do
                 if cancelled()then return false end
-                if not current[pet]then pcall(function()event:FireServer("equipPet",pet)end);task.wait(.02)end
+                if not current[pet]then pcall(function()event:FireServer("equipPet",pet)end)end
             end
             local function teamConfirmed()
                 local list=equipped();local actual={}
@@ -6307,7 +6307,7 @@ end)()
                 for _,pet in ipairs(desired)do if not actual[pet]then return false end end
                 return #list==#desired
             end
-            if not waitFor(teamConfirmed,3)then
+            if not waitFor(teamConfirmed,.25)then
                 -- Some servers expose an empty extra slot. Proceed with the confirmed
                 -- team instead of retrying the impossible requested count forever.
                 local actual,actualRep={},0
