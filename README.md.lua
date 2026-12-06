@@ -6239,15 +6239,19 @@ end)()
                 end)
                 for _,item in ipairs(pool) do
                     if #team>=capacity then break end
-                    if item[key]<=0 or (key=="rep" and rep>=100) then continue end
-                    if not chosen[item.pet] then
+                    if item[key]>0 and not chosen[item.pet] and (key~="rep" or rep<100) then
                         chosen[item.pet]=true
                         table.insert(team,item.pet)
                         rep+=item.rep
                     end
                 end
             end
-            if phase=="TREINO" then pick("rep");pick("score") else pick("rebirth") end
+            if phase=="TREINO" then
+                pick("rep")
+                pick("score")
+            elseif phase=="REBIRTH" then
+                pick("rebirth")
+            end
             return team,chosen,rep
         end
         local function paint()
