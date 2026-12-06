@@ -6189,19 +6189,20 @@ end)()
             return result
         end
         local function getPetCapacity()
-            local cap=player:FindFirstChild("maxPetCapacity")
-            if cap and cap:IsA("ValueBase") and tonumber(cap.Value) then
-                return math.clamp(math.floor(tonumber(cap.Value)),1,13)
-            end
             local slots=player:FindFirstChild("equippedPets")
             if slots then
-                local count=0
-                for _,slot in ipairs(slots:GetChildren()) do
-                    if slot:FindFirstChild("petReference") then count+=1 end
-                end
-                if count>0 then return math.clamp(count,1,13) end
+                local count=#slots:GetChildren()
+                if count>0 then return count end
             end
-            return MAX_EQUIPPED_PETS
+            local count=0
+            local passes=player:FindFirstChild("ownedGamepasses")
+            if player.MembershipType==Enum.MembershipType.Premium then count+=1 end
+            if passes and passes:FindFirstChild("+2 Pet Slots") then count+=2 end
+            if passes and passes:FindFirstChild("+3 Pet Slots") then count+=3 end
+            count+=tonumber(player:GetAttribute("UltimatePetSlot")) or 0
+            if player:GetAttribute("IndustrialPetSlot")==1 then count+=1 end
+            if player:GetAttribute("ZeroDegreesPetSlot")==1 then count+=1 end
+            return math.max(2,2+count)
         end
         local packStats = {
             ["Omega Overlord"] = {repSpeed = 20, strength = 0, durability = 0, rebirth = 0},
@@ -6219,7 +6220,7 @@ end)()
             ["Mythic Boss Pet"] = {repSpeed = 10, strength = 20, durability = 0, rebirth = 0},
             ["Inferno Drake"] = {repSpeed = 40, strength = 0, durability = 0, rebirth = 0},
         }
-        local function selectTeam(folder,phase)
+        local function selectTeam(folder,phase,capacity)
             local pool,team,chosen,rep = {},{},{},0
             for _,tier in ipairs(folder:GetChildren()) do
                 for _,pet in ipairs(tier:GetChildren()) do
@@ -6237,7 +6238,8 @@ end)()
                     return a.index<b.index
                 end)
                 for _,item in ipairs(pool) do
-                    if #team>=13 or item[key]<=0 or (key=="rep" and rep>=100) then break end
+                    if #team>=capacity then break end
+                    if item[key]<=0 or (key=="rep" and rep>=100) then continue end
                     if not chosen[item.pet] then
                         chosen[item.pet]=true
                         table.insert(team,item.pet)
@@ -6270,6 +6272,11 @@ end)()
             if not event or not folder or cancelled()then return false end
             api.Phase=phase;api.Wanted={};api.Note="Selecionando as cópias do Pack..."
             local capacity=getPetCapacity()
+            local eligible=0
+            for _,tier in ipairs(folder:GetChildren()) do
+                for _,pet in ipairs(tier:GetChildren()) do if packStats[pet.Name] and pet:IsA("StringValue") then eligible+=1 end end
+            end
+            capacity=math.min(capacity,eligible)
             local desired,wanted,rep=selectTeam(folder,phase,capacity)
             api.Wanted=wanted
             if #desired==0 then
@@ -6287,14 +6294,15 @@ end)()
                 if not current[pet]then event:FireServer("equipPet",pet)end
             end
             -- Check the final team together; never wait for each individual pet.
+            local expectedCapacity=#desired
             local function teamConfirmed()
                 local list=equipped();local actual={}
                 for _,pet in ipairs(list)do actual[pet]=true end
                 for _,pet in ipairs(desired)do if not actual[pet]then return false end end
-                return #list<=capacity and #desired<=capacity
+                return #list==expectedCapacity and expectedCapacity<=capacity
             end
             if not waitFor(teamConfirmed,2)then
-                api.Note=string.format("Pets confirmados %d/%d; aguardando o servidor.",#equipped(),capacity);paint();return false
+                api.Note=string.format("Pets confirmados %d/%d nesta fase.",#equipped(),expectedCapacity);paint();return false
             end
             api.Note=phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado."
             paint();return true
