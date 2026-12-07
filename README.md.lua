@@ -825,7 +825,7 @@ function Core:StartWorker(name, callback)
     local competing={['Farms.TargetRebirth']=true,['Farms.CustomRebirth']=true,['Farms.AutoReps']=true,
         ['Farms.AutoUnified']=true,['Farms.TrainingWatchdog']=true,['Farms.Overlord']=true,
         ['Farms.FarmOp']=true,['Farms.MainStrengthOp']=true}
-    if (self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused)and competing[name]then
+    if (self.QuestAgilityTrainingPaused or self.QuestFarmPaused or self.BossFarmPaused)and competing[name]and name~="Farms.TargetRebirth"then
         return false,"Treino pausado temporariamente para quest/boss"
     end
     if not self:IsAlive() then
@@ -5894,41 +5894,122 @@ end)()
         end)
     end
     startTargetRebirthWorker = function()
-        if not targetRebirthActive or targetRebirthValue <= 0 then
-            Core:StopWorker("Farms.TargetRebirth")
-            return
-        end
-        Core:StartWorker("Farms.TargetRebirth", function(isAlive)
-            Core:BeginFarmTraining(player)
-            while isAlive() and targetRebirthActive and targetRebirthValue > 0 do
-                local leaderstats = player:FindFirstChild("leaderstats")
-                local rebirthsVal = leaderstats and leaderstats:FindFirstChild("Rebirths")
-                if rebirthsVal then
-                    if rebirthsVal.Value >= targetRebirthValue then
-                        targetRebirthActive = false
-                        targetRebirthButton.Text = "AUTO REBIRTH TARGET: OFF 🔴"
-                        targetRebirthButton.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
-                        break
+	if not targetRebirthActive or targetRebirthValue <= 0 then
+		Core:StopWorker("Farms.TargetRebirth")
+		return false
+	end
+	if Core:IsWorkerRunning("Farms.TargetRebirth") then return true end
+	return Core:StartWorker("Farms.TargetRebirth", function(isAlive)
+		Core:BeginFarmTraining(player)
+		local lastRequestAt = -math.huge
+		while isAlive() and targetRebirthActive and targetRebirthValue > 0 do
+			local ok, finished = pcall(function()
+				local leaderstats = player:FindFirstChild("leaderstats")
+				local rebirthsVal = leaderstats and (leaderstats:FindFirstChild("Rebirths") or leaderstats:FindFirstChild("Rebirth"))
+				if not rebirthsVal then task.wait(0.15); return false end
+				local currentRebirths = tonumber(rebirthsVal.Value) or 0
+				if currentRebirths >= targetRebirthValue then
+					targetRebirthActive = false
+                    targetRebirthButton.Text = "AUTO REBIRTH TARGET: OFF"
+					targetRebirthButton.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+					return true
+				end
+
+				local canRebirth = Core:GetFarmRebirthProgress(player)
+				if canRebirth then
+					local now = os.clock()
+					if now - lastRequestAt >= 0.25 then
+						lastRequestAt = now
+						local rebirthRemote = getRebirthRemote()
+						if rebirthRemote then
+							local accepted = Core:RequestFarmRebirth(player, rebirthRemote)
+						if accepted then
+							local deadline = os.clock() + 8
+							repeat
+								if not isAlive() or not targetRebirthActive then return false end
+								local latestStats = player:FindFirstChild("leaderstats")
+								local latestRebirths = latestStats and (latestStats:FindFirstChild("Rebirths") or latestStats:FindFirstChild("Rebirth"))
+								if latestRebirths and (tonumber(latestRebirths.Value) or 0) > currentRebirths then
+									Core:BeginFarmTraining(player)
+									return false
+								end
+								task.wait(0.1)
+							until os.clock() >= deadline
+						end
+					end
                     end
-                    Core:TrainRebirthStep(player, 4)
-                    if Core:GetFarmRebirthProgress(player) then
-                        local rebirthRemote = getRebirthRemote()
-                        Core:QueueFarmRebirth(player, rebirthRemote, function() return isAlive() and targetRebirthActive end)
-                    end
-                end
-                RunService.Heartbeat:Wait()
-            end
-        end)
-    end
-    targetRebirthButton.Activated:Connect(function()
-        playClickSound()
-        if targetRebirthValue <= 0 then return end
-        targetRebirthActive = not targetRebirthActive
-        targetRebirthButton.Text = "AUTO REBIRTH TARGET: " .. (targetRebirthActive and "ON 🟢" or "OFF 🔴")
-        targetRebirthButton.BackgroundColor3 = targetRebirthActive and Color3.fromRGB(40, 120, 40) or Color3.fromRGB(14, 14, 14)
-        if targetRebirthActive then startTargetRebirthWorker() else Core:StopWorker("Farms.TargetRebirth") end
-    end)
-    btnConfigRebirth.Activated:Connect(function()
+				else
+					Core:TrainRebirthStep(player, 4)
+				end
+				return false
+			end)
+			if not ok then
+				warn("[ARASAKA][TARGET REBIRTH] Worker recuperou de erro:", finished)
+				task.wait(0.25)
+			elseif finished then
+				break
+			else
+				RunService.Heartbeat:Wait()
+			end
+		end
+	end)
+end
+targetRebirthButton.Activated:Connect(function()
+	playClickSound()
+	if targetRebirthActive then
+		if Core:IsWorkerRunning("Farms.TargetRebirth") then
+			targetRebirthActive = false
+            targetRebirthButton.Text = "AUTO REBIRTH TARGET: OFF"
+			targetRebirthButton.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+			Core:StopWorker("Farms.TargetRebirth")
+		else
+			startTargetRebirthWorker()
+		end
+	else
+		if targetRebirthValue <= 0 then return end
+		targetRebirthActive = true
+        targetRebirthButton.Text = "AUTO REBIRTH TARGET: ON"
+		targetRebirthButton.BackgroundColor3 = Color3.fromRGB(40, 120, 40)
+		startTargetRebirthWorker()
+	end
+end)
+
+local function claimDailyLoginIfReady()
+	local playerGui = player:FindFirstChildOfClass("PlayerGui")
+	local dailyGui = playerGui and playerGui:FindFirstChild("dailyRewardsGui")
+	local dailyPanel = dailyGui and dailyGui:FindFirstChild("DailyRewards")
+	local content = dailyPanel and dailyPanel:FindFirstChild("Content")
+	local rewards = content and content:FindFirstChild("Rewards")
+	local events = ReplicatedStorage:FindFirstChild("rEvents")
+	local remote = events and events:FindFirstChild("dailyRewardRemote")
+	if not rewards or not remote or not remote:IsA("RemoteFunction") then return false, false end
+	for _, day in ipairs(rewards:GetChildren()) do
+		if day.Name:match("^Day%d+$") then
+			local base = day:FindFirstChild("Base")
+			local ready = base and base:FindFirstChild("ReadyText", true)
+			local claimed = base and base:FindFirstChild("Claimed", true)
+			if ready and ready.Visible and claimed and not claimed.Visible then
+				local ok, result = pcall(function() return remote:InvokeServer("claim") end)
+				return true, ok and result == true
+			end
+		end
+	end
+	return false, false
+end
+Core:StartWorker("Rewards.DailyLogin", function(isAlive)
+	local lastClaimAttemptAt = -math.huge
+	while isAlive() do
+		if os.clock() - lastClaimAttemptAt >= 30 then
+			local attempted, claimed = claimDailyLoginIfReady()
+			if attempted then
+				lastClaimAttemptAt = os.clock()
+				if claimed then print("[ARASAKA] Recompensa diária de login coletada.") end
+			end
+		end
+		task.wait(5)
+	end
+end)
+btnConfigRebirth.Activated:Connect(function()
         playClickSound()
         AbrirJanelaConfigRebirth()
     end)
@@ -12911,29 +12992,12 @@ if not uiOk then
 end
 local uiElapsed = os.clock() - uiStart
 local totalElapsed = os.clock() - __arasakaBootStart
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
- 
 local __system = Core and Core:GetSystemSnapshot()
 if __system then
-     
 end
  
- 
- 
- 
- 
- 
 Core:Notify("ARASAKA", "Sistema carregado e pronto para uso.")
-print("Velocidade é poder. Poder é Arasaka")
+print("Velocidade é poder. Poder é Arasaka.")
  
 
 end
