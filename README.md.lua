@@ -3590,6 +3590,7 @@ function UI:Start()
         ["Avisos"] = "📢", ["Teste Boss"] = "🧪",
         ["Medal"] = "🏅",
     }
+    tabIcons["Natal"] = "🎄"
     local abas = {}
     local orderedTabNames={}
     local function CriarAba(nome, textoExibido)
@@ -3686,6 +3687,7 @@ function UI:Start()
     local tabEnchant = CriarAba("Encantamentos", "ENCANTAMENTOS")
     local tabTeleports = CriarAba("Teleportes", "TELEPORTES")
     local tabPets = CriarAba("Pets", "PETS")
+    local tabNatal = CriarAba("Natal", "NATAL")
     local tabDoar = CriarAba("Doar", "DOAR")
     ;(function()
 -- Integrated in the Premium window. No gifts are sent during initialization.
@@ -5237,6 +5239,7 @@ end)()
     local farmForcaScroll = CriarFarmScroll(tabFarmForca)
     local farmRebirthScroll = CriarFarmScroll(tabFarmRebirth)
     local farmBossScroll = CriarFarmScroll(tabFarmBoss)
+    local natalScroll = CriarFarmScroll(tabNatal)
     local farmScrolls = {
         farmForcaScroll,
         farmRebirthScroll,
@@ -5268,6 +5271,20 @@ end)()
         end)
         return btn
     end
+    local emBreve = Instance.new("TextLabel", natalScroll)
+    emBreve.LayoutOrder = 1
+    emBreve.Size = UDim2.new(1, -6, 0, 44)
+    emBreve.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+    emBreve.BorderSizePixel = 0
+    emBreve.Text = "Em breve..."
+    emBreve.TextColor3 = Color3.fromRGB(205, 205, 205)
+    emBreve.Font = Enum.Font.GothamBold
+    emBreve.TextSize = 13
+    emBreve.TextXAlignment = Enum.TextXAlignment.Center
+    emBreve.TextYAlignment = Enum.TextYAlignment.Center
+    local emBreveStroke = Instance.new("UIStroke", emBreve)
+    emBreveStroke.Color = Color3.fromRGB(42, 42, 42)
+    emBreveStroke.Thickness = 1
     local autoFarmActive, autoRepsActive, autoUnifiedFarmActive, travarLocalActive = false, false, false, false
     local bossEventMode = "Normal"
     local bossRuntimeEpoch = 0
@@ -6000,10 +6017,9 @@ Core:StartWorker("Rewards.DailyLogin", function(isAlive)
 	local lastClaimAttemptAt = -math.huge
 	while isAlive() do
 		if os.clock() - lastClaimAttemptAt >= 30 then
-			local attempted, claimed = claimDailyLoginIfReady()
+			local attempted = claimDailyLoginIfReady()
 			if attempted then
 				lastClaimAttemptAt = os.clock()
-				if claimed then print("[ARASAKA] Recompensa diária de login coletada.") end
 			end
 		end
 		task.wait(5)
@@ -6257,8 +6273,59 @@ btnConfigRebirth.Activated:Connect(function()
                 pick("rebirth")
             end
             return team,chosen,rep
-        end
-        local function paint()
+		end
+		local function getAuraPerk(item,name)
+			local perks=item and item:FindFirstChild("perksFolder")
+			local value=perks and perks:FindFirstChild(name)
+			return value and value:IsA("ValueBase") and tonumber(value.Value) or nil
+		end
+		local function auraPhaseScore(item,phase)
+			if phase=="TREINO" then
+				return getAuraPerk(item,"strengthGainPercent") or getAuraPerk(item,"strength") or 0
+			end
+			local multiplier=getAuraPerk(item,"rebirthGainMultiplier")
+			if multiplier then return multiplier end
+			local percent=getAuraPerk(item,"rebirthGainPercent")
+			if percent then return 1+(percent/100) end
+			return getAuraPerk(item,"rebirth") or 0
+		end
+		local function equipAuraForPhase(phase,cancelled,waitFor)
+			local folder=player:FindFirstChild("powerUpsFolder")
+			local equippedAura=player:FindFirstChild("equippedPowerUp")
+			local remote=player:FindFirstChild("equipPowerUpEvent")
+			local bestAura,bestScore,currentAura=nil,0,equippedAura and equippedAura.Value
+			if folder then
+				for _,tier in ipairs(folder:GetChildren()) do
+					for _,item in ipairs(tier:GetChildren()) do
+						local score=auraPhaseScore(item,phase)
+						if score>bestScore or (score>0 and score==bestScore and item==currentAura) then bestAura,bestScore=item,score end
+					end
+				end
+			end
+			if not bestAura then return true,phase=="TREINO" and "Sem aura de forca compativel; mantendo a atual." or "Sem aura de rebirth compativel; mantendo a atual." end
+			if not equippedAura or not remote then return phase=="TREINO",bestAura.Name.." (equip pendente)" end
+						if currentAura==bestAura then return true,bestAura.Name end
+			local alreadySlotted=false
+			local shared=ReplicatedStorage:FindFirstChild("shared")
+			local modules=shared and shared:FindFirstChild("modules")
+			local slotsModule=modules and modules:FindFirstChild("AuraSlots")
+			if slotsModule then
+				local moduleOk,slotsApi=pcall(require,slotsModule)
+				if moduleOk and type(slotsApi)=="table" and type(slotsApi.Equipped)=="function" then
+					local slotsOk,slots=pcall(slotsApi.Equipped,player)
+					if slotsOk and type(slots)=="table" then
+						for _,name in pairs(slots) do if name==bestAura.Name then alreadySlotted=true;break end end
+					end
+				end
+			end
+			if alreadySlotted then return true,bestAura.Name end
+			if cancelled() then return false,bestAura.Name end
+			local sent=pcall(function()remote:FireServer("equipPowerUp",bestAura)end)
+			if not sent then return phase=="TREINO",bestAura.Name.." (equip pendente)" end
+			if waitFor(function()return equippedAura.Value==bestAura end,2) then return true,bestAura.Name end
+            return phase=="TREINO",bestAura.Name.." (equip pendente)"
+		end
+		local function paint()
             local list=equipped();local compatible=0
             for _,pet in ipairs(list)do if api.Wanted[pet]then compatible+=1 end end
             local shown=overlordRebirthActive and compatible or #list
@@ -6279,6 +6346,8 @@ btnConfigRebirth.Activated:Connect(function()
             local folder=player:FindFirstChild("petsFolder")
             if not event or not folder or cancelled()then return false end
             api.Phase=phase;api.Wanted={};api.Note="Selecionando as cópias do Pack..."
+            local auraReady,auraName=equipAuraForPhase(phase,cancelled,waitFor)
+            if not auraReady then api.Note="Aguardando equipar aura: "..tostring(auraName);paint();return false end
             local capacity=getPetCapacity()
             local eligible=0
             for _,tier in ipairs(folder:GetChildren()) do
@@ -6350,7 +6419,7 @@ btnConfigRebirth.Activated:Connect(function()
                 api.Wanted=actual
                 api.Note=string.format("Servidor confirmou %d de %d pets; usando o time confirmado.",#equipped(),#desired)
             else
-                api.Note=phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado."
+                api.Note=(phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado.").." // Aura: "..tostring(auraName)
             end
             paint();return true
         end
@@ -11205,7 +11274,7 @@ local mounted = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStand
         local starter=game:GetService("StarterGui")
         local hudButton=CriarBotaoOutros("OCULTAR HUD DO TOPO",150)
         local listButton=CriarBotaoOutros("OCULTAR CLASSIFICAÇÃO",160)
-        local function paint()
+		local function paint()
             hudButton.Text="OCULTAR HUD DO TOPO: "..(hiddenHud and"ON 🟢"or"OFF 🔴")
             listButton.Text="OCULTAR CLASSIFICAÇÃO: "..(hiddenList and"ON 🟢"or"OFF 🔴")
             hudButton.BackgroundColor3=hiddenHud and Color3.fromRGB(40,160,40)or Color3.fromRGB(180,30,30)
@@ -11366,7 +11435,7 @@ local mounted = humanoid.SeatPart ~= nil or character:GetAttribute("MachineStand
   local event=player:FindFirstChild("muscleEvent");if event then event:FireServer("rep")end
   return true
  end
- local function paint()
+		local function paint()
   button.Text=A.Enabled and"AUTO MASTERY: ON 🟢"or"AUTO MASTERY: OFF 🔴"
   button.BackgroundColor3=A.Enabled and Color3.fromRGB(40,140,60)or Color3.fromRGB(180,30,45)
  end
@@ -12567,7 +12636,7 @@ end)()
         local button=CriarBotaoOutros("TAMANHO DAS OPÇÕES",120)
         button.Name="ArasakaOptionSizeButton";button.Size=UDim2.new(1,-6,0,48)
         local names={"NORMAL","GRANDE","EXTRA GRANDE"}
-        local function paint()button.Text="TAMANHO DAS OPÇÕES: "..names[ArasakaOptionSizing.Mode]end
+		local function paint()button.Text="TAMANHO DAS OPÇÕES: "..names[ArasakaOptionSizing.Mode]end
         Core:TrackConnection("UI",button.Activated:Connect(function()
             playClickSound();ArasakaOptionSizing:SetMode(ArasakaOptionSizing.Mode%3+1);paint()
         end))
@@ -12981,25 +13050,16 @@ Core:RegisterModule("Pets", Pets)
 Core:RegisterModule("Visual", Visual)
 Core:RegisterModule("Calculator", Calculator)
 Core:RegisterModule("System", System)
-local __arasakaBootStart = os.clock()
- 
+
 Core:SetRunning(true)
-local uiStart = os.clock()
+
 local uiOk, uiErr = Core:StartModule("UI")
 if not uiOk then
-    warn("[ARASAKA][MODULE:UI] Falha:", uiErr)
-    return
+	warn("[ARASAKA][MODULE:UI] Falha:", uiErr)
+	return
 end
-local uiElapsed = os.clock() - uiStart
-local totalElapsed = os.clock() - __arasakaBootStart
-local __system = Core and Core:GetSystemSnapshot()
-if __system then
-end
- 
 Core:Notify("ARASAKA", "Sistema carregado e pronto para uso.")
 print("Velocidade é poder. Poder é Arasaka.")
- 
-
 end
 local bootOk, bootError = xpcall(ArasakaBoot, debug.traceback)
 if not bootOk then warn("[ARASAKA][INICIALIZAÇÃO]", bootError) end
