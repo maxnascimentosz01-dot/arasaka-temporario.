@@ -5106,6 +5106,7 @@ end)()
         if not r or not h or h.Health<=0 then return nil end
         local tool=c:FindFirstChildOfClass("Tool");local belt=p:FindFirstChild("treadmillInUse");local machine=p:FindFirstChild("machineInUse")
         local snapshot={Saved=true,CFrame=r.CFrame,Tool=tool,ToolName=tool and tool.Name or nil,Kind="Local",GainingKeys={},SavedAt=os.clock()}
+        snapshot.TrainingWeight=tool~=nil and (tool.Name:lower():find("weight",1,true)~=nil or tool.Name:lower():find("peso",1,true)~=nil)
         for key,at in pairs(recent)do if os.clock()-at<5 then snapshot.GainingKeys[key]=true end end
         if belt and belt.Value and belt.Value.Parent then snapshot.Kind="Esteira";snapshot.Belt=belt.Value
         elseif mounted(c,h)or(machine and machine.Value and machine.Value.Parent)then snapshot.Kind="Máquina";snapshot.Seat=(machine and machine.Value)or h.SeatPart or nearestSeat(r.Position)
@@ -5114,7 +5115,7 @@ end)()
             local backpack=p:FindFirstChild("Backpack")
             local weight=c:FindFirstChild("Weight")or(backpack and backpack:FindFirstChild("Weight"))
             if weight and weight:IsA("Tool")then
-                snapshot.Kind="Ferramenta";snapshot.Tool=weight;snapshot.ToolName=weight.Name
+                snapshot.Kind="Ferramenta";snapshot.Tool=weight;snapshot.ToolName=weight.Name;snapshot.TrainingWeight=true
             end
         end
         snapshot.Expected=next(snapshot.GainingKeys)~=nil
@@ -5159,8 +5160,19 @@ end)()
             if not tool or(tool.Parent~=c and tool.Parent~=backpack)then
                 tool=(saved.ToolName and c:FindFirstChild(saved.ToolName))or(saved.ToolName and backpack and backpack:FindFirstChild(saved.ToolName))
             end
-            if(not tool or not tool:IsA("Tool"))and Core.AutoUnifiedFarmActive then
-                tool=c:FindFirstChild("Weight")or(backpack and backpack:FindFirstChild("Weight"))
+            if(not tool or not tool:IsA("Tool"))and(saved.TrainingWeight or Core.AutoUnifiedFarmActive)then
+                local function findWeight(container)
+                    if not container then return nil end
+                    local exact=container:FindFirstChild("Weight")
+                    if exact and exact:IsA("Tool")then return exact end
+                    for _,candidate in ipairs(container:GetChildren())do
+                        if candidate:IsA("Tool")then
+                            local name=candidate.Name:lower()
+                            if name:find("weight",1,true)or name:find("peso",1,true)then return candidate end
+                        end
+                    end
+                end
+                tool=findWeight(c)or findWeight(backpack)
             end
             if not tool or not tool:IsA("Tool")then return false end
             if tool.Parent~=c then h:EquipTool(tool)end
@@ -6274,57 +6286,6 @@ btnConfigRebirth.Activated:Connect(function()
             end
             return team,chosen,rep
 		end
-		local function getAuraPerk(item,name)
-			local perks=item and item:FindFirstChild("perksFolder")
-			local value=perks and perks:FindFirstChild(name)
-			return value and value:IsA("ValueBase") and tonumber(value.Value) or nil
-		end
-		local function auraPhaseScore(item,phase)
-			if phase=="TREINO" then
-				return getAuraPerk(item,"strengthGainPercent") or getAuraPerk(item,"strength") or 0
-			end
-			local multiplier=getAuraPerk(item,"rebirthGainMultiplier")
-			if multiplier then return multiplier end
-			local percent=getAuraPerk(item,"rebirthGainPercent")
-			if percent then return 1+(percent/100) end
-			return getAuraPerk(item,"rebirth") or 0
-		end
-		local function equipAuraForPhase(phase,cancelled,waitFor)
-			local folder=player:FindFirstChild("powerUpsFolder")
-			local equippedAura=player:FindFirstChild("equippedPowerUp")
-			local remote=player:FindFirstChild("equipPowerUpEvent")
-			local bestAura,bestScore,currentAura=nil,0,equippedAura and equippedAura.Value
-			if folder then
-				for _,tier in ipairs(folder:GetChildren()) do
-					for _,item in ipairs(tier:GetChildren()) do
-						local score=auraPhaseScore(item,phase)
-						if score>bestScore or (score>0 and score==bestScore and item==currentAura) then bestAura,bestScore=item,score end
-					end
-				end
-			end
-			if not bestAura then return true,phase=="TREINO" and "Sem aura de forca compativel; mantendo a atual." or "Sem aura de rebirth compativel; mantendo a atual." end
-			if not equippedAura or not remote then return phase=="TREINO",bestAura.Name.." (equip pendente)" end
-						if currentAura==bestAura then return true,bestAura.Name end
-			local alreadySlotted=false
-			local shared=ReplicatedStorage:FindFirstChild("shared")
-			local modules=shared and shared:FindFirstChild("modules")
-			local slotsModule=modules and modules:FindFirstChild("AuraSlots")
-			if slotsModule then
-				local moduleOk,slotsApi=pcall(require,slotsModule)
-				if moduleOk and type(slotsApi)=="table" and type(slotsApi.Equipped)=="function" then
-					local slotsOk,slots=pcall(slotsApi.Equipped,player)
-					if slotsOk and type(slots)=="table" then
-						for _,name in pairs(slots) do if name==bestAura.Name then alreadySlotted=true;break end end
-					end
-				end
-			end
-			if alreadySlotted then return true,bestAura.Name end
-			if cancelled() then return false,bestAura.Name end
-			local sent=pcall(function()remote:FireServer("equipPowerUp",bestAura)end)
-			if not sent then return phase=="TREINO",bestAura.Name.." (equip pendente)" end
-			if waitFor(function()return equippedAura.Value==bestAura end,2) then return true,bestAura.Name end
-            return phase=="TREINO",bestAura.Name.." (equip pendente)"
-		end
 		local function paint()
             local list=equipped();local compatible=0
             for _,pet in ipairs(list)do if api.Wanted[pet]then compatible+=1 end end
@@ -6346,8 +6307,6 @@ btnConfigRebirth.Activated:Connect(function()
             local folder=player:FindFirstChild("petsFolder")
             if not event or not folder or cancelled()then return false end
             api.Phase=phase;api.Wanted={};api.Note="Selecionando as cópias do Pack..."
-            local auraReady,auraName=equipAuraForPhase(phase,cancelled,waitFor)
-            if not auraReady then api.Note="Aguardando equipar aura: "..tostring(auraName);paint();return false end
             local capacity=getPetCapacity()
             local eligible=0
             for _,tier in ipairs(folder:GetChildren()) do
@@ -6419,7 +6378,7 @@ btnConfigRebirth.Activated:Connect(function()
                 api.Wanted=actual
                 api.Note=string.format("Servidor confirmou %d de %d pets; usando o time confirmado.",#equipped(),#desired)
             else
-                api.Note=(phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado.").." // Aura: "..tostring(auraName)
+                api.Note=(phase=="TREINO" and ("Rep estimada: "..rep.." / 100") or "Time de renascimento confirmado.")
             end
             paint();return true
         end
@@ -8289,7 +8248,7 @@ end
             end
             if weight then
                 questReturnContext.Kind="Ferramenta";questReturnContext.Tool=weight
-                questReturnContext.ToolName=weight.Name;questReturnContext.Expected=true
+                questReturnContext.ToolName=weight.Name;questReturnContext.TrainingWeight=true;questReturnContext.Expected=true
             end
         end
         FarmQuestPaused = true
