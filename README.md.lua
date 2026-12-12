@@ -11,6 +11,43 @@ local Debris = game:GetService("Debris")
 local VirtualUser = game:GetService("VirtualUser")
 local TeleportService = game:GetService("TeleportService")
 local player = Players.LocalPlayer
+
+local CHRISTMAS_BOSSES = {
+    {key="CookieCrusher",name="Cookie Crusher",tier=1,arena="BossArena_T1",chest="Chest_CookieCrate_T1",promptText="Cookie Crate"},
+    {key="Frostfang",name="Frostfang Yeti",tier=2,arena="BossArena_T2",chest="Chest_FrostfangChest_T2",promptText="Frostfang Chest"},
+    {key="Peppermint",name="Peppermint Commander",tier=3,arena="BossArena_T3",chest="Chest_PeppermintChest_T3",promptText="Peppermint Chest"},
+    {key="Krampus",name="Krampus Warlord",tier=4,arena="BossArena_T4",chest="Chest_KrampusStrongbox_T4",promptText="Krampus Strongbox"},
+    {key="NorthStar",name="North Star Titan",tier=5,arena="BossArena_T5",chest="Chest_NorthStarVault_T5",promptText="North Star Vault"},
+}
+local CHRISTMAS_BOSSES_BY_NAME, CHRISTMAS_BOSSES_BY_KEY = {}, {}
+for _, def in ipairs(CHRISTMAS_BOSSES) do CHRISTMAS_BOSSES_BY_NAME[def.name]=def;CHRISTMAS_BOSSES_BY_KEY[def.key]=def end
+local function isChristmasBossTarget(target)
+    if typeof(target)~="Instance" then return false end
+    local node=target
+    while node and node~=workspace do
+        if node:IsA("Model") and CHRISTMAS_BOSSES_BY_NAME[node.Name] then return true end
+        node=node.Parent
+    end
+    return false
+end
+local function getChristmasBossChestPrompt(bossName)
+    local def=CHRISTMAS_BOSSES_BY_NAME[bossName];if not def then return nil end
+    local gym=workspace:FindFirstChild("ChristmasGym");if not gym then return nil end
+    local map=gym:FindFirstChild("Map");local landmarks=map and map:FindFirstChild("Landmarks")
+    local arena=landmarks and landmarks:FindFirstChild(def.arena);local chest=arena and arena:FindFirstChild(def.chest)
+    if not chest and landmarks then for _,item in ipairs(landmarks:GetDescendants())do if item.Name==def.chest then chest=item;break end end end
+    if chest then
+        local fallback
+        for _,item in ipairs(chest:GetDescendants())do if item:IsA("ProximityPrompt")then if item.ActionText=="Open"then return item end;fallback=fallback or item end end
+        if fallback then return fallback end
+    end
+    local markers=gym:FindFirstChild("Markers");local spot=markers and markers:FindFirstChild(def.arena.."_ChestSpot")
+    local attachment=spot and spot:FindFirstChild("christmasBossChestPromptAttachment")
+    local prompt=attachment and attachment:FindFirstChild("christmasBossChestPrompt")
+    if prompt and prompt:IsA("ProximityPrompt")and prompt.ActionText=="Open"and prompt.ObjectText==def.promptText then return prompt end
+    return nil
+end
+
 local Utils = { Name = "Utils", PerfMarks = {} }
 local Core = {
     Name = "Core",
@@ -5256,6 +5293,7 @@ end)()
         farmForcaScroll,
         farmRebirthScroll,
         farmBossScroll,
+        natalScroll,
     }
     local function CriarBotaoFarmScroll(parent, texto, order)
         local btn = Utils.CreateTextButton(parent, {
@@ -5283,42 +5321,48 @@ end)()
         end)
         return btn
     end
-    local emBreve = Instance.new("TextLabel", natalScroll)
-    emBreve.LayoutOrder = 1
-    emBreve.Size = UDim2.new(1, -6, 0, 44)
-    emBreve.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
-    emBreve.BorderSizePixel = 0
-    emBreve.Text = "Em breve..."
-    emBreve.TextColor3 = Color3.fromRGB(205, 205, 205)
-    emBreve.Font = Enum.Font.GothamBold
-    emBreve.TextSize = 13
-    emBreve.TextXAlignment = Enum.TextXAlignment.Center
-    emBreve.TextYAlignment = Enum.TextYAlignment.Center
-    local emBreveStroke = Instance.new("UIStroke", emBreve)
-    emBreveStroke.Color = Color3.fromRGB(42, 42, 42)
-    emBreveStroke.Thickness = 1
+
+    local btnNatalAutoBoss = CriarBotaoFarmScroll(natalScroll, "MATAR BOSSES DE NATAL ⚔️", 2)
+    local btnNatalBossConfig = CriarBotaoFarmScroll(natalScroll, "ESCOLHER BOSS NATAL ⚙️", 3)
+    local natalBossInfo = Instance.new("TextLabel", natalScroll)
+    natalBossInfo.Name = "NatalBossInfo";natalBossInfo.LayoutOrder = 4
+    natalBossInfo.Size = UDim2.new(1,-6,0,48);natalBossInfo.BackgroundTransparency = 1
+    natalBossInfo.Text = "Derrote cada boss natalino, colete o baú correspondente e avance ao próximo."
+    natalBossInfo.TextColor3 = Color3.fromRGB(170,170,178);natalBossInfo.Font = Enum.Font.Gotham
+    natalBossInfo.TextSize = 11;natalBossInfo.TextWrapped = true
+    natalBossInfo.TextXAlignment = Enum.TextXAlignment.Left;natalBossInfo.TextYAlignment = Enum.TextYAlignment.Center
     local autoFarmActive, autoRepsActive, autoUnifiedFarmActive, travarLocalActive = false, false, false, false
+
     local bossEventMode = "Normal"
     local bossRuntimeEpoch = 0
+    local activeBossChestTargetName = nil
+    local function updateNatalBossButton()
+        local active=autoFarmActive and bossEventMode=="Natal"
+        btnNatalAutoBoss.Text=active and "AUTO BOSS NATAL: ON 🟢"or"AUTO BOSS NATAL: OFF 🔴"
+        btnNatalAutoBoss.BackgroundColor3=active and Color3.fromRGB(40,160,40)or Color3.fromRGB(180,30,30)
+    end
     local function getActiveBossChestPrompt()
+        if activeBossChestTargetName and CHRISTMAS_BOSSES_BY_NAME[activeBossChestTargetName]then
+            local prompt=getChristmasBossChestPrompt(activeBossChestTargetName)
+            if prompt and prompt.Enabled then return prompt end
+            return nil
+        end
+        if bossEventMode=="Natal"then return nil end
         local chest=workspace:FindFirstChild("BossChest")
         local prompt=chest and chest:FindFirstChildWhichIsA("ProximityPrompt",true)
         if prompt and prompt.Enabled then return prompt end
+        return nil
     end
-    local BossSelection = {
-        Boss1 = true, 
-        Boss2 = true, 
-        Boss3 = true, 
-        Boss4 = true, 
-        Boss5 = true, 
-    }
-    local function isBossAllowedBySelection(bossName)
-        if bossName == "Boss6" then
-            return true 
-        elseif bossName == "BossAdmin" or bossName == "BossRainbow" then
-            return false
-        end
-        return BossSelection[bossName] == true
+    local NORMAL_BOSS_SELECTION_KEYS={"Boss1","Boss2","Boss3","Boss4","Boss5","Boss6"}
+    local NATAL_BOSS_SELECTION_KEYS={}
+    for _,def in ipairs(CHRISTMAS_BOSSES)do table.insert(NATAL_BOSS_SELECTION_KEYS,def.key)end
+    local BossSelection,NatalBossSelection={},{}
+    for _,key in ipairs(NORMAL_BOSS_SELECTION_KEYS)do BossSelection[key]=true end
+    for _,key in ipairs(NATAL_BOSS_SELECTION_KEYS)do NatalBossSelection[key]=true end
+    local function isBossAllowedBySelection(name)
+        if name=="BossAdmin"or name=="BossRainbow"then return false end
+        if CHRISTMAS_BOSSES_BY_KEY[name]then return bossEventMode=="Natal"and NatalBossSelection[name]==true end
+        return bossEventMode=="Normal"and BossSelection[name]==true
     end
     local overlordRebirthActive = false
     local farmOpActive = false
@@ -7145,11 +7189,19 @@ end
         if DamageTeam.Snapshot then return DamageTeam.Restore(abort)end
         return RestoreFarmContext(abort)
     end
+
+    local bossSequence={Mode=nil,Signature=nil,Keys={},Index=1,Candidate=nil}
+    local function resetBossSelectionSequence()
+        bossSequence.Mode=nil;bossSequence.Signature=nil;bossSequence.Keys={};bossSequence.Index=1;bossSequence.Candidate=nil
+    end
+
+
     local function beginBossRewardCycle(target,mode)
+        local candidate=bossSequence.Candidate
+        if target and candidate and candidate.Target==target then bossSequence.Index=candidate.Index+1;bossSequence.Candidate=nil end
+        activeBossChestTargetName=target and target.Name or nil
         BossReward={Cycle=BossReward.Cycle+1,Target=target,Mode=mode,Claimed=false,Awaiting=false,RequestedAt=-math.huge}
-        Core.BossRewardCycle=BossReward
-        normalBossChestClaimed=false;normalBossChestRequestedAt=-math.huge
-        Core.LastBossCycle=nil
+        Core.BossRewardCycle=BossReward;normalBossChestClaimed=false;normalBossChestRequestedAt=-math.huge;Core.LastBossCycle=nil
     end
     local function confirmBossReward(chest)
         if not autoFarmActive or BossReward.Mode~=bossEventMode then return end
@@ -7158,14 +7210,19 @@ end
         BossReward.Claimed=true
         normalBossChestClaimed=true
     end
+
     local rewardConnections={}
     local function bindBossRewardEvents()
         local remotes=ReplicatedStorage:FindFirstChild("rEvents");if not remotes then return end
-        for _,entry in ipairs({{Mode="Normal",Name=normalBossConfig.CHEST_OPENED_EVENT_NAME or"bossChestOpenedEvent"}})do
+        local entries={{Mode="Normal",Name=normalBossConfig.CHEST_OPENED_EVENT_NAME or "bossChestOpenedEvent"},{Mode="Natal",Name="christmasBossChestOpened"}}
+        for _,entry in ipairs(entries)do
             local remote=remotes:FindFirstChild(entry.Name)
             if remote and remote:IsA("RemoteEvent")and not rewardConnections[remote]then
                 rewardConnections[remote]=Core:TrackConnection("BossDamageTeam",remote.OnClientEvent:Connect(function(chest)
-                    if entry.Mode==bossEventMode then confirmBossReward(chest)end
+                    if entry.Mode==bossEventMode then
+                        local seasonal=isChristmasBossTarget(BossReward.Target)
+                        if (entry.Mode=="Natal"and seasonal)or(entry.Mode=="Normal"and not seasonal)then confirmBossReward(chest)end
+                    end
                 end))or true
             end
         end
@@ -7215,7 +7272,7 @@ end
         if BossReward.Claimed then return true end
         -- A previous chest must not interrupt a live fight or become this cycle's reward.
         if not BossReward.Awaiting then return false end
-        if bossEventMode=="Normal"and normalBossChestClaimed then BossReward.Claimed=true;return true end
+        if (bossEventMode=="Normal"or bossEventMode=="Natal")and normalBossChestClaimed then BossReward.Claimed=true;return true end
         local prompt=getActiveBossChestPrompt()
         if not prompt or not prompt.Parent or not prompt.Enabled then return false end
         local chest=prompt:FindFirstAncestorOfClass("Model")
@@ -7338,6 +7395,49 @@ end
         end
         return nil
     end
+
+    local function getBossTargetInstancePosition(target)
+        if not target or not target.Parent then return nil end
+        local model=target:IsA("Model")and target or target:FindFirstAncestorOfClass("Model")
+        local health=tonumber(target:GetAttribute("Health"));if health==nil and model then health=tonumber(model:GetAttribute("Health"))end
+        if (health and health<=0)or target:GetAttribute("BossEmerging")==true or(model and model:GetAttribute("BossEmerging")==true)then return nil end
+        local humanoid=(target:IsA("Model")and target:FindFirstChildOfClass("Humanoid"))or(model and model:FindFirstChildOfClass("Humanoid"))
+        if humanoid and humanoid.Health<=0 then return nil end
+        local part
+        if target:IsA("BasePart")then part=target elseif target:IsA("Model")then
+            part=target.PrimaryPart or target:FindFirstChild("RootPart")or target:FindFirstChild("HumanoidRootPart")
+                or target:FindFirstChild("Head")or target:FindFirstChildWhichIsA("BasePart",true)
+        end
+        if part then return part.Position,target end
+        return nil
+    end
+    local function getBossTargetPositionForKey(key)
+        local def=CHRISTMAS_BOSSES_BY_KEY[key]
+        if def then local target=workspace:FindFirstChild(def.name);if target and target:IsA("Model")then return getBossTargetInstancePosition(target)end;return nil end
+        local events=workspace:FindFirstChild("Events");local arena=events and events:FindFirstChild("BossArena")
+        local target=arena and arena:FindFirstChild(key);if target then return getBossTargetInstancePosition(target)end
+        return nil
+    end
+    local function getQueuedBossTargetPosition()
+        local keys={}
+        if bossEventMode=="Natal"then for _,key in ipairs(NATAL_BOSS_SELECTION_KEYS)do if NatalBossSelection[key]then table.insert(keys,key)end end
+        else for _,key in ipairs(NORMAL_BOSS_SELECTION_KEYS)do if BossSelection[key]then table.insert(keys,key)end end end
+        local signature=bossEventMode..":"..table.concat(keys,"|")
+        if bossSequence.Signature~=signature then bossSequence.Mode=bossEventMode;bossSequence.Signature=signature;bossSequence.Keys=keys;bossSequence.Index=1;bossSequence.Candidate=nil end
+        if #bossSequence.Keys==0 or bossSequence.Index>#bossSequence.Keys then return nil end
+        local candidate=bossSequence.Candidate
+        if candidate then
+            local position,target=getBossTargetPositionForKey(candidate.Key)
+            if target==candidate.Target and position then return position,target end
+            bossSequence.Index=candidate.Index+1;bossSequence.Candidate=nil
+            if bossSequence.Index>#bossSequence.Keys then return nil end
+        end
+        local key=bossSequence.Keys[bossSequence.Index]
+        local position,target=getBossTargetPositionForKey(key)
+        if position and target then bossSequence.Candidate={Key=key,Index=bossSequence.Index,Target=target};return position,target end
+        return nil
+    end
+
     Farms.ReadNormalBossTarget = getNormalBossTargetPosition
     local function getBossTargetPosition()
         return getNormalBossTargetPosition()
@@ -7384,6 +7484,7 @@ end
     local bossReturnDeadline = nil
     local bossChestCollected = false
     local bossFarmPauseSnapshot = nil
+
     getBossTargetForFarm = function()
         if Core.HarvestBossBusy then
             local target=Core.HarvestBossTarget
@@ -7393,9 +7494,13 @@ end
             end
             return nil
         end
-        return getBossTargetPosition()
+        if bossCycleInArena then
+            if BossReward.Target then return getBossTargetInstancePosition(BossReward.Target) end
+            return nil
+        end
+        return getQueuedBossTargetPosition()
     end
-    BossAutoEnabled = function() return autoFarmActive and bossEventMode == "Normal" end
+    BossAutoEnabled = function() return autoFarmActive and (bossEventMode=="Normal"or bossEventMode=="Natal") end
     BossPriorityNow = function()
         if not autoFarmActive then return false end
         if bossReturnDeadline or Core.BossReturnPending then return true, "returning" end
@@ -7509,398 +7614,183 @@ end
         refreshTrainingWatchdog()
          
     end
+
     local function startBossFarmRuntime()
-        bossRuntimeEpoch += 1
-        local runtimeEpoch = bossRuntimeEpoch
-        Core:StopWorker("Farms.BossPosition")
-        Core:StopWorker("Farms.BossAttack")
-        resetBossCycleState()
-        Core:StartWorker("Farms.BossPosition", function(isAlive)
-            local function stopped()
-                return not isAlive() or not autoFarmActive or FarmQuestPaused or runtimeEpoch ~= bossRuntimeEpoch
-            end
-            local lastBossSeen = false
-            local lastBossObject = nil
-            while not stopped() do
+        bossRuntimeEpoch+=1;local runtimeEpoch=bossRuntimeEpoch
+        Core:StopWorker("Farms.BossPosition");Core:StopWorker("Farms.BossAttack");resetBossCycleState()
+        Core:StartWorker("Farms.BossPosition",function(isAlive)
+            local function stopped()return not isAlive()or not autoFarmActive or FarmQuestPaused or runtimeEpoch~=bossRuntimeEpoch end
+            local lastBossSeen,lastBossObject=false,nil
+            while not stopped()do
                 if not bossCycleInArena and(Core.MasteryTravelling or Core.MasteryReturning)then task.wait(.2);continue end
                 if not bossCycleInArena and not bossReturnDeadline then
-                    local prompt=getActiveBossChestPrompt()
-                    local pendingValue=player:GetAttribute(normalBossConfig.CHEST_PENDING_ATTRIBUTE or"BossChestPending")
-                    local pending = bossEventMode == "Normal" and pendingValue == true
-                    if prompt and not refusedBossChestPrompts[prompt] and(pending)then
-                        pauseAllFarmsForBoss();beginBossRewardCycle(nil,bossEventMode)
-                        BossReward.Prompt = prompt
-                        bossCycleInArena=true;BossReward.Awaiting=true;BossReward.WaitStarted=os.clock()
-                        bossReturnDeadline=os.clock()+45
+                    local prompt=getActiveBossChestPrompt();local pendingValue=player:GetAttribute(normalBossConfig.CHEST_PENDING_ATTRIBUTE or "BossChestPending")
+                    if prompt and bossEventMode=="Normal"and pendingValue==true and not refusedBossChestPrompts[prompt]then
+                        pauseAllFarmsForBoss();beginBossRewardCycle(nil,bossEventMode);BossReward.Prompt=prompt
+                        bossCycleInArena=true;BossReward.Awaiting=true;BossReward.WaitStarted=os.clock();bossReturnDeadline=os.clock()+45
                     end
                 end
-                if not getBossTargetForFarm() then Core:SetBossInverted("Normal", false) end
-                if collectBossChest(stopped) then
-                    bossChestCollected = true
-                end
-                if stopped() then return end
-                local character = player.Character
-                local hrp = character and character:FindFirstChild("HumanoidRootPart")
-                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                if hrp and humanoid and humanoid.Health > 0 then
-                    -- A newly spawned selected boss takes priority over chest wait.
-                    local targetPos, targetObject = getBossTargetForFarm()
-                    -- Finish reward and return before a newly spawned boss takes over.
+                if not getBossTargetForFarm()then Core:SetBossInverted("Normal",false)end
+                if collectBossChest(stopped)then bossChestCollected=true end
+                if stopped()then return end
+                local char=player.Character;local root=char and char:FindFirstChild("HumanoidRootPart");local hum=char and char:FindFirstChildOfClass("Humanoid")
+                if root and hum and hum.Health>0 then
+                    local targetPos,target=getBossTargetForFarm()
                     if bossReturnDeadline then
-                        Core:SetBossInverted("Normal", false)
-                        BossDamageHudState.BossAlive = false
-                        holdNearBossChest()
-                        if collectBossChest(stopped) then
-                            bossChestCollected = true
-                        end
-                        if stopped() then return end
+                        Core:SetBossInverted("Normal",false);BossDamageHudState.BossAlive=false;holdNearBossChest()
+                        if collectBossChest(stopped)then bossChestCollected=true end
+                        if stopped()then return end
                         if DamageTeam.Enabled and bossEventMode=="Normal"and not normalBossChestClaimed and getActiveBossChestPrompt()then
-                            local chest=getActiveBossChestPrompt()
-                            if not chest:GetAttribute("ArasakaTeamWaitStarted")then chest:SetAttribute("ArasakaTeamWaitStarted",os.clock())end
+                            local chest=getActiveBossChestPrompt();if not chest:GetAttribute("ArasakaTeamWaitStarted")then chest:SetAttribute("ArasakaTeamWaitStarted",os.clock())end
                             if os.clock()-chest:GetAttribute("ArasakaTeamWaitStarted")<30 then bossReturnDeadline=math.max(bossReturnDeadline,os.clock()+1)end
                         end
-                        local rewardFinished = bossChestCollected or bossRewardUnavailable()
-                        if rewardFinished or os.clock() >= bossReturnDeadline then
-                            if not rewardFinished then
-                                holdNearBossChest()
-                                if collectBossChest(stopped) then
-                                    bossChestCollected = true
-                                end
-                            end
-                            if stopped() then return end
-                            holdBossTransition()
-                            setNoclip(false)
-                            local restored=restoreBossFarm(function()
-                                return stopped()
-                            end)
-                            if not restored then
-                                bossReturnDeadline=os.clock()+2
-                                task.wait(.5)
-                                continue
-                            end
-                            if stopped() then return end
-                            local previousPrompt = BossReward.Prompt
-                            if previousPrompt and bossEventMode == "Normal" then refusedBossChestPrompts[previousPrompt] = true end
-                            Core.LastBossCycle={Target=BossReward.Target,Mode=BossReward.Mode,Claimed=bossChestCollected,UnavailableReason=BossReward.UnavailableReason,
-                                Returned=true,FinishedAt=os.clock(),Cycle=BossReward.Cycle}
+                        local finished=bossChestCollected or bossRewardUnavailable()
+                        if finished then
+                            if stopped()then return end
+                            local previousPrompt=BossReward.Prompt
+                            if previousPrompt and(bossEventMode=="Normal"or bossEventMode=="Natal")then refusedBossChestPrompts[previousPrompt]=true end
+                            Core.LastBossCycle={Target=BossReward.Target,Mode=BossReward.Mode,Claimed=bossChestCollected,
+                                UnavailableReason=BossReward.UnavailableReason,Returned=true,FinishedAt=os.clock(),Cycle=BossReward.Cycle}
                             releaseBossChestHold()
-                            resetBossCycleState()
-                            resumeAllFarmsAfterBoss()
-                            DamageTeam.VerifyTraining()
-                            lastBossSeen=false;lastBossObject=nil
-                        end
-                    else
-                        BossDamageHudState.BossAlive = targetPos ~= nil
-                        BossDamageHudState.Mode = bossEventMode
-                        BossDamageHudState.Target = targetObject
-                        if targetPos then
-                            if lastBossObject ~= targetObject then Core:SetBossInverted("Normal", false) end
-                            lastBossObject = targetObject
-                            if not lastBossSeen then
-                                 
-                                lastBossSeen = true
-                            end
-                            if not bossCycleInArena then
-                                bossCycleInArena = true
-                                bossChestCollected = false
-                                pauseAllFarmsForBoss()
-                                beginBossRewardCycle(targetObject,bossEventMode)
-                            end
-                            if not DamageTeam.Ready then
-                                if not DamageTeam.Prepare(stopped)then
-                                    if stopped()then return end
-                                    task.wait(.5)
-                                    continue
-                                end
-                                jumpBeforeFarmReturn()
+                            local nextPos,nextTarget=getQueuedBossTargetPosition()
+                            if nextPos and nextTarget then
+                                resetBossCycleState();bossTeamStatus.Text="Baú coletado // próximo boss: "..nextTarget.Name
+                            elseif bossSequence.Index<=#bossSequence.Keys then
+                                local key=bossSequence.Keys[bossSequence.Index];local def=CHRISTMAS_BOSSES_BY_KEY[key]
+                                resetBossCycleState();bossTeamStatus.Text="Baú coletado // aguardando próximo boss: "..(def and def.name or key)
+                            else
+                                holdBossTransition();setNoclip(false)
+                                local restored=restoreBossFarm(function()return stopped()end)
+                                if not restored then bossReturnDeadline=os.clock()+2;task.wait(.5);continue end
                                 if stopped()then return end
+                                resetBossCycleState();resetBossSelectionSequence();resumeAllFarmsAfterBoss();DamageTeam.VerifyTraining()
                             end
-                            releaseBossChestHold()
-                            setNoclip(true)
-                            currentOffsetY = Core:UpdateBossAltitude("Normal", humanoid, targetObject, 45)
-                            hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, currentOffsetY, 0))
-                            Core:SetBossInverted("Normal", true)
-                            hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.AssemblyAngularVelocity = Vector3.zero
-                        elseif bossCycleInArena then
-                            if lastBossSeen then
-                                 
-                                lastBossSeen = false
-                            end
-                            local pending = player:GetAttribute(normalBossConfig.CHEST_PENDING_ATTRIBUTE or "BossChestPending") == true
-                            local normalPrompt = bossEventMode == "Normal" and getActiveBossChestPrompt()
-                            local waitForReward = (pending or normalPrompt) and 45 or 6
-                            bossReturnDeadline = os.clock() + waitForReward
-                            BossReward.Awaiting=true;BossReward.WaitStarted=os.clock()
-                            holdNearBossChest()
-                            if collectBossChest(stopped) then
-                                bossChestCollected = true
-                            end
-                        else
-                            BossDamageHudState.BossAlive = false
-                            setNoclip(false)
+                            lastBossSeen,lastBossObject=false,nil
+                        elseif os.clock()>=bossReturnDeadline then
+                            bossReturnDeadline=os.clock()+15;BossReward.Awaiting=true
+                            bossTeamStatus.Text="Aguardando a coleta do baú de "..tostring(BossReward.Target and BossReward.Target.Name or "boss").."."
                         end
-                    end
+                    elseif targetPos then
+                        BossDamageHudState.BossAlive=true;BossDamageHudState.Mode=bossEventMode;BossDamageHudState.Target=target
+                        if lastBossObject~=target then Core:SetBossInverted("Normal",false)end
+                        lastBossObject=target;lastBossSeen=true
+                        if not bossCycleInArena then bossCycleInArena=true;bossChestCollected=false;pauseAllFarmsForBoss();beginBossRewardCycle(target,bossEventMode)end
+                        if not DamageTeam.Ready then
+                            if not DamageTeam.Prepare(stopped)then if stopped()then return end;task.wait(.5);continue end
+                            jumpBeforeFarmReturn();if stopped()then return end
+                        end
+                        releaseBossChestHold();setNoclip(true)
+                        local initialHeight,minimumHeight=45,nil
+                        if isChristmasBossTarget(target)then
+                            local part=target.PrimaryPart or target:FindFirstChild("RootPart")or target:FindFirstChild("HumanoidRootPart")or target:FindFirstChild("Head")
+                            local ok,bounds,size=pcall(function()return target:GetBoundingBox()end);initialHeight=125
+                            if ok and bounds and size then local rootY=part and part.Position.Y or targetPos.Y;initialHeight=math.max(125,math.ceil(bounds.Position.Y+size.Y/2-rootY-11))end
+                            minimumHeight=initialHeight
+                        end
+                        currentOffsetY=Core:UpdateBossAltitude("Normal",hum,target,initialHeight,minimumHeight)
+                        root.CFrame=CFrame.new(targetPos+Vector3.new(0,currentOffsetY,0));Core:SetBossInverted("Normal",true)
+                        root.AssemblyLinearVelocity=Vector3.zero;root.AssemblyAngularVelocity=Vector3.zero
+                    elseif bossCycleInArena then
+                        lastBossSeen=false
+                        local pending=player:GetAttribute(normalBossConfig.CHEST_PENDING_ATTRIBUTE or "BossChestPending")==true
+                        local chestPrompt=(bossEventMode=="Normal"or bossEventMode=="Natal")and getActiveBossChestPrompt()
+                        local seasonal=isChristmasBossTarget(BossReward.Target)
+                        bossReturnDeadline=os.clock()+((pending or chestPrompt or seasonal)and 45 or 6)
+                        BossReward.Awaiting=true;BossReward.WaitStarted=os.clock();holdNearBossChest()
+                        if collectBossChest(stopped)then bossChestCollected=true end
+                    else BossDamageHudState.BossAlive=false;setNoclip(false)end
                 end
-                if not humanoid or humanoid.Health <= 0 then Core:SetBossInverted("Normal", false) end
+                if not hum or hum.Health<=0 then Core:SetBossInverted("Normal",false)end
                 RunService.Heartbeat:Wait()
             end
-            if runtimeEpoch ~= bossRuntimeEpoch or not isAlive() then return end
-            Core:SetBossInverted("Normal", false)
-            BossDamageHudState.BossAlive = false
-            releaseBossChestHold()
-            setNoclip(false)
-            resumeAllFarmsAfterBoss()
+            if runtimeEpoch~=bossRuntimeEpoch or not isAlive()then return end
+            Core:SetBossInverted("Normal",false);BossDamageHudState.BossAlive=false;releaseBossChestHold();setNoclip(false);resumeAllFarmsAfterBoss()
         end)
-        Core:StartWorker("Farms.BossAttack", function(isAlive)
-            local useLeftHand = true
-            while isAlive() and autoFarmActive and not FarmQuestPaused do
+        Core:StartWorker("Farms.BossAttack",function(isAlive)
+            local left=true
+            while isAlive()and autoFarmActive and not FarmQuestPaused do
                 if bossCycleInArena and not bossReturnDeadline and DamageTeam.Ready then
-                    local targetPos = getBossTargetForFarm()
+                    local targetPos=getBossTargetForFarm()
                     if targetPos then
-                        local character = player.Character
-                        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                        if humanoid and humanoid.Health > 0 then
-                            local punchTool = equipPunch()
-                            if punchTool then
-                                pcall(function() punchTool:Activate() end)
-                            end
-                            local event = getMuscleEvent()
-                            if event then
-                                local hand = useLeftHand and "leftHand" or "rightHand"
-                                pcall(function()
-                                    event:FireServer("punch", hand)
-                                end)
-                                useLeftHand = not useLeftHand
-                            end
-                            queueBossWeight(function()
-                                return isAlive() and autoFarmActive and not FarmQuestPaused
-                                    and bossCycleInArena and not bossReturnDeadline
-                                    and getBossTargetForFarm() ~= nil
-                            end)
+                        local char=player.Character;local hum=char and char:FindFirstChildOfClass("Humanoid")
+                        if hum and hum.Health>0 then
+                            local tool=equipPunch();if tool then pcall(function()tool:Activate()end)end
+                            local event=getMuscleEvent();if event then pcall(function()event:FireServer("punch",left and "leftHand"or"rightHand")end);left=not left end
+                            queueBossWeight(function()return isAlive()and autoFarmActive and not FarmQuestPaused and bossCycleInArena and not bossReturnDeadline and getBossTargetForFarm()~=nil end)
                         end
                     end
                 end
-                task.wait(0.1)
+                task.wait(.1)
             end
         end)
-        if not Core:IsWorkerRunning("Farms.BossSupervisor") then
-            Core:StartWorker("Farms.BossSupervisor", function(isAlive)
-                while isAlive() and autoFarmActive do
-                    task.wait(0.5)
-                    if not isAlive() or not autoFarmActive then break end
-                    if not FarmQuestPaused and (not Core:IsWorkerRunning("Farms.BossPosition")
-                        or not Core:IsWorkerRunning("Farms.BossAttack")) then
-                        startBossFarmRuntime()
-                    end
+        if not Core:IsWorkerRunning("Farms.BossSupervisor")then
+            Core:StartWorker("Farms.BossSupervisor",function(isAlive)
+                while isAlive()and autoFarmActive do task.wait(.5);if not isAlive()or not autoFarmActive then break end
+                    if not FarmQuestPaused and(not Core:IsWorkerRunning("Farms.BossPosition")or not Core:IsWorkerRunning("Farms.BossAttack"))then startBossFarmRuntime()end
                 end
             end)
         end
     end
+
     local function refreshBossConfigButtonText()
-        local count = 0
-        for _, key in ipairs({"Boss1", "Boss2", "Boss3", "Boss4", "Boss5"}) do
-            if BossSelection[key] then count += 1 end
-        end
-        if count == 5 then
-            btnBossConfig.Text = "CONFIGURAR BOSSES ⚙️ // TODOS"
-        elseif count == 0 then
-            btnBossConfig.Text = "CONFIGURAR BOSSES ⚙️ // NENHUM"
-        else
-            btnBossConfig.Text = string.format("CONFIGURAR BOSSES ⚙️ // %d/5", count)
-        end
+        local normalCount,natalCount=0,0
+        for _,key in ipairs(NORMAL_BOSS_SELECTION_KEYS)do if BossSelection[key]then normalCount+=1 end end
+        for _,key in ipairs(NATAL_BOSS_SELECTION_KEYS)do if NatalBossSelection[key]then natalCount+=1 end end
+        btnBossConfig.Text=normalCount==#NORMAL_BOSS_SELECTION_KEYS and "CONFIGURAR BOSSES ⚙️ // TODOS"
+            or string.format("CONFIGURAR BOSSES ⚙️ // %d/%d",normalCount,#NORMAL_BOSS_SELECTION_KEYS)
+        btnNatalBossConfig.Text=string.format("ESCOLHER BOSS NATAL ⚙️ // %d/%d",natalCount,#NATAL_BOSS_SELECTION_KEYS)
     end
-    local function openBossSelectionMenu()
-        local old = targetGui:FindFirstChild("ArasakaBossSelection_Gui")
-        if old then old:Destroy() end
-        local gui = Instance.new("ScreenGui", targetGui)
-        gui.AutoLocalize = false
-        gui.Name = "ArasakaBossSelection_Gui"
-        gui.IgnoreGuiInset = true
-        gui.ResetOnSpawn = false
-        gui.DisplayOrder = 7000
-        local shade = Instance.new("TextButton", gui)
-        shade.Size = UDim2.fromScale(1, 1)
-        shade.BackgroundColor3 = Color3.new(0, 0, 0)
-        shade.BackgroundTransparency = 0.30
-        shade.BorderSizePixel = 0
-        shade.Text = ""
-        shade.AutoButtonColor = false
-        local panel = Instance.new("Frame", gui)
-        panel.AnchorPoint = Vector2.new(0.5, 0.5)
-        panel.Position = UDim2.fromScale(0.5, 0.5)
-        panel.Size = UDim2.new(0, 430, 0, 438)
-        panel.BackgroundColor3 = Color3.fromRGB(7, 7, 7)
-        panel.BorderSizePixel = 0
-        Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 5)
-        local ps = Instance.new("UIStroke", panel)
-        ps.Color = Color3.fromRGB(150, 25, 25)
-        ps.Thickness = 1
-        if UserInputService.TouchEnabled then
-            local popupScale = Instance.new("UIScale", panel)
-            local cam = workspace.CurrentCamera
-            local vx = cam and cam.ViewportSize.X or 1280
-            local vy = cam and cam.ViewportSize.Y or 720
-            popupScale.Scale = math.clamp(math.min(vx / 850, vy / 620), 0.72, 1)
+    local function openBossSelectionMenu(natalOnly)
+        local old=targetGui:FindFirstChild("ArasakaBossSelection_Gui");if old then old:Destroy()end
+        local gui=Instance.new("ScreenGui",targetGui);gui.AutoLocalize=false;gui.Name="ArasakaBossSelection_Gui";gui.IgnoreGuiInset=true;gui.ResetOnSpawn=false;gui.DisplayOrder=7000
+        local shade=Instance.new("TextButton",gui);shade.Size=UDim2.fromScale(1,1);shade.BackgroundColor3=Color3.new(0,0,0);shade.BackgroundTransparency=.30;shade.BorderSizePixel=0;shade.Text="";shade.AutoButtonColor=false
+        local panel=Instance.new("Frame",gui);panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5);panel.Size=UDim2.new(0,430,0,natalOnly and 395 or 438);panel.BackgroundColor3=Color3.fromRGB(7,7,7);panel.BorderSizePixel=0
+        Instance.new("UICorner",panel).CornerRadius=UDim.new(0,5);local ps=Instance.new("UIStroke",panel);ps.Color=Color3.fromRGB(150,25,25);ps.Thickness=1
+        if UserInputService.TouchEnabled then local scale=Instance.new("UIScale",panel);local cam=workspace.CurrentCamera;local vx=cam and cam.ViewportSize.X or 1280;local vy=cam and cam.ViewportSize.Y or 720;scale.Scale=math.clamp(math.min(vx/850,vy/620),.72,1)end
+        local top=Instance.new("Frame",panel);top.Size=UDim2.new(1,0,0,3);top.BackgroundColor3=Color3.fromRGB(236,64,88);top.BorderSizePixel=0
+        local logo=Instance.new("ImageLabel",panel);logo.Size=UDim2.new(0,32,0,32);logo.Position=UDim2.new(0,15,0,14);logo.BackgroundTransparency=1;logo.Image="rbxassetid://132397224962668";logo.ScaleType=Enum.ScaleType.Fit
+        local title=Instance.new("TextLabel",panel);title.Size=UDim2.new(1,-105,0,24);title.Position=UDim2.new(0,56,0,10);title.BackgroundTransparency=1
+        title.Text=natalOnly and "ARASAKA // SELEÇÃO DE BOSSES NATAL"or"ARASAKA // SELEÇÃO DE BOSSES";title.TextColor3=Color3.fromRGB(244,247,252);title.Font=Enum.Font.GothamBlack;title.TextSize=13;title.TextXAlignment=Enum.TextXAlignment.Left
+        local sub=Instance.new("TextLabel",panel);sub.Size=UDim2.new(1,-105,0,17);sub.Position=UDim2.new(0,56,0,33);sub.BackgroundTransparency=1
+        sub.Text=natalOnly and "ESCOLHA ENTRE OS BOSSES NATALINOS T1–T5"or"ESCOLHA APENAS OS BOSSES NORMAIS 1–6";sub.TextColor3=Color3.fromRGB(145,40,40);sub.Font=Enum.Font.Code;sub.TextSize=8;sub.TextXAlignment=Enum.TextXAlignment.Left
+        local close=Instance.new("TextButton",panel);close.Size=UDim2.new(0,30,0,30);close.Position=UDim2.new(1,-42,0,12);close.BackgroundColor3=Color3.fromRGB(22,12,12);close.BorderSizePixel=0;close.Text="×";close.TextColor3=Color3.fromRGB(220,60,60);close.Font=Enum.Font.GothamBold;close.TextSize=18;Instance.new("UICorner",close).CornerRadius=UDim.new(0,4)
+        local separator=Instance.new("Frame",panel);separator.Size=UDim2.new(1,-28,0,1);separator.Position=UDim2.new(0,14,0,59);separator.BackgroundColor3=Color3.fromRGB(42,42,42);separator.BorderSizePixel=0
+        local list=Instance.new("ScrollingFrame",panel);list.Position=UDim2.new(0,14,0,70);list.Size=UDim2.new(1,-28,0,natalOnly and 230 or 276);list.BackgroundTransparency=1;list.BorderSizePixel=0;list.ScrollBarThickness=4;list.ScrollBarImageColor3=Color3.fromRGB(150,25,25);list.ScrollingDirection=Enum.ScrollingDirection.Y
+        local layout=Instance.new("UIListLayout",list);layout.Padding=UDim.new(0,5);layout.SortOrder=Enum.SortOrder.LayoutOrder
+        local selection=natalOnly and NatalBossSelection or BossSelection;local rows={}
+        if natalOnly then for _,def in ipairs(CHRISTMAS_BOSSES)do table.insert(rows,{key=def.key,label="NATAL T"..tostring(def.tier),internal=def.name})end
+        else rows={{key="Boss1",label="COMUM",internal="Boss1"},{key="Boss2",label="RARO",internal="Boss2"},{key="Boss3",label="ÉPICO",internal="Boss3"},{key="Boss4",label="LENDÁRIO",internal="Boss4"},{key="Boss5",label="MÍSTICO",internal="Boss5"},{key="Boss6",label="BOSS 6",internal="Boss6"}}end
+        list.CanvasSize=UDim2.new(0,0,0,#rows*46);local rowButtons={}
+        local function repaint(row,button,status)local enabled=selection[row.key]==true;button.BackgroundColor3=enabled and Color3.fromRGB(28,85,28)or Color3.fromRGB(14,14,14);status.Text=enabled and "ATIVO  ✓"or"IGNORAR  ×";status.TextColor3=enabled and Color3.fromRGB(125,255,125)or Color3.fromRGB(220,75,75)end
+        for i,row in ipairs(rows)do
+            local b=Instance.new("TextButton",list);b.LayoutOrder=i;b.Size=UDim2.new(1,0,0,41);b.BackgroundColor3=Color3.fromRGB(14,14,14);b.BorderSizePixel=0;b.Text="";b.AutoButtonColor=false;Instance.new("UICorner",b).CornerRadius=UDim.new(0,3)
+            local stroke=Instance.new("UIStroke",b);stroke.Color=Color3.fromRGB(48,48,48);stroke.Thickness=1
+            local name=Instance.new("TextLabel",b);name.Size=UDim2.new(.58,0,1,0);name.Position=UDim2.new(0,12,0,0);name.BackgroundTransparency=1;name.Text=row.label.."  //  "..row.internal;name.TextColor3=Color3.fromRGB(244,247,252);name.Font=Enum.Font.GothamBold;name.TextSize=11;name.TextXAlignment=Enum.TextXAlignment.Left
+            local status=Instance.new("TextLabel",b);status.Size=UDim2.new(.35,-12,1,0);status.Position=UDim2.new(.65,0,0,0);status.BackgroundTransparency=1;status.Font=Enum.Font.Code;status.TextSize=11;status.TextXAlignment=Enum.TextXAlignment.Right
+            rowButtons[row.key]={row=row,button=b,status=status};repaint(row,b,status)
+            b.Activated:Connect(function()playClickSound();selection[row.key]=not selection[row.key];repaint(row,b,status);refreshBossConfigButtonText()end)
         end
-        local topLine = Instance.new("Frame", panel)
-        topLine.Size = UDim2.new(1, 0, 0, 3)
-        topLine.BackgroundColor3 = Color3.fromRGB(236, 64, 88)
-        topLine.BorderSizePixel = 0
-        local logo = Instance.new("ImageLabel", panel)
-        logo.Size = UDim2.new(0, 32, 0, 32)
-        logo.Position = UDim2.new(0, 15, 0, 14)
-        logo.BackgroundTransparency = 1
-        logo.Image = "rbxassetid://132397224962668"
-        logo.ScaleType = Enum.ScaleType.Fit
-        local title = Instance.new("TextLabel", panel)
-        title.Size = UDim2.new(1, -105, 0, 24)
-        title.Position = UDim2.new(0, 56, 0, 10)
-        title.BackgroundTransparency = 1
-        title.Text = "ARASAKA // SELEÇÃO DE BOSSES"
-        title.TextColor3 = Color3.fromRGB(244, 247, 252)
-        title.Font = Enum.Font.GothamBlack
-        title.TextSize = 13
-        title.TextXAlignment = Enum.TextXAlignment.Left
-        local sub = Instance.new("TextLabel", panel)
-        sub.Size = UDim2.new(1, -105, 0, 17)
-        sub.Position = UDim2.new(0, 56, 0, 33)
-        sub.BackgroundTransparency = 1
-        sub.Text = "MARQUE QUAIS BOSSES O AUTO BOSS PODE FARMAR"
-        sub.TextColor3 = Color3.fromRGB(145, 40, 40)
-        sub.Font = Enum.Font.Code
-        sub.TextSize = 8
-        sub.TextXAlignment = Enum.TextXAlignment.Left
-        local close = Instance.new("TextButton", panel)
-        close.Size = UDim2.new(0, 30, 0, 30)
-        close.Position = UDim2.new(1, -42, 0, 12)
-        close.BackgroundColor3 = Color3.fromRGB(22, 12, 12)
-        close.BorderSizePixel = 0
-        close.Text = "×"
-        close.TextColor3 = Color3.fromRGB(220, 60, 60)
-        close.Font = Enum.Font.GothamBold
-        close.TextSize = 18
-        Instance.new("UICorner", close).CornerRadius = UDim.new(0, 4)
-        local separator2 = Instance.new("Frame", panel)
-        separator2.Size = UDim2.new(1, -28, 0, 1)
-        separator2.Position = UDim2.new(0, 14, 0, 59)
-        separator2.BackgroundColor3 = Color3.fromRGB(42, 42, 42)
-        separator2.BorderSizePixel = 0
-        local list = Instance.new("Frame", panel)
-        list.Position = UDim2.new(0, 14, 0, 70)
-        list.Size = UDim2.new(1, -28, 0, 276)
-        list.BackgroundTransparency = 1
-        local ll = Instance.new("UIListLayout", list)
-        ll.Padding = UDim.new(0, 5)
-        ll.SortOrder = Enum.SortOrder.LayoutOrder
-        local rows = {
-            {key = "Boss1", label = "COMUM", internal = "Boss1"},
-            {key = "Boss2", label = "RARO", internal = "Boss2"},
-            {key = "Boss3", label = "ÉPICO", internal = "Boss3"},
-            {key = "Boss4", label = "LENDÁRIO", internal = "Boss4"},
-            {key = "Boss5", label = "MÍSTICO", internal = "Boss5"},
-        }
-        local rowButtons = {}
-        local function repaintRow(row, button, status)
-            local enabled = BossSelection[row.key] == true
-            button.BackgroundColor3 = enabled and Color3.fromRGB(28, 85, 28) or Color3.fromRGB(14, 14, 14)
-            status.Text = enabled and "ATIVO  ✓" or "IGNORAR  ×"
-            status.TextColor3 = enabled and Color3.fromRGB(125, 255, 125) or Color3.fromRGB(220, 75, 75)
-        end
-        for i, row in ipairs(rows) do
-            local b = Instance.new("TextButton", list)
-            b.LayoutOrder = i
-            b.Size = UDim2.new(1, 0, 0, 41)
-            b.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
-            b.BorderSizePixel = 0
-            b.Text = ""
-            b.AutoButtonColor = false
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 3)
-            local bs = Instance.new("UIStroke", b)
-            bs.Color = Color3.fromRGB(48, 48, 48)
-            bs.Thickness = 1
-            local name = Instance.new("TextLabel", b)
-            name.Size = UDim2.new(0.58, 0, 1, 0)
-            name.Position = UDim2.new(0, 12, 0, 0)
-            name.BackgroundTransparency = 1
-            name.Text = row.label .. "  //  " .. row.internal
-            name.TextColor3 = Color3.fromRGB(244, 247, 252)
-            name.Font = Enum.Font.GothamBold
-            name.TextSize = 11
-            name.TextXAlignment = Enum.TextXAlignment.Left
-            local status = Instance.new("TextLabel", b)
-            status.Size = UDim2.new(0.35, -12, 1, 0)
-            status.Position = UDim2.new(0.65, 0, 0, 0)
-            status.BackgroundTransparency = 1
-            status.Font = Enum.Font.Code
-            status.TextSize = 11
-            status.TextXAlignment = Enum.TextXAlignment.Right
-            rowButtons[row.key] = {row = row, button = b, status = status}
-            repaintRow(row, b, status)
-            b.Activated:Connect(function()
-                playClickSound()
-                BossSelection[row.key] = not BossSelection[row.key]
-                repaintRow(row, b, status)
-                refreshBossConfigButtonText()
-            end)
-        end
-        local selectAll = Instance.new("TextButton", panel)
-        selectAll.Size = UDim2.new(0.5, -21, 0, 34)
-        selectAll.Position = UDim2.new(0, 14, 1, -48)
-        selectAll.BackgroundColor3 = Color3.fromRGB(130, 24, 24)
-        selectAll.BorderSizePixel = 0
-        selectAll.Text = "SELECIONAR TODOS"
-        selectAll.TextColor3 = Color3.fromRGB(255, 255, 255)
-        selectAll.Font = Enum.Font.GothamBold
-        selectAll.TextSize = 10
-        Instance.new("UICorner", selectAll).CornerRadius = UDim.new(0, 4)
-        local clearAll = Instance.new("TextButton", panel)
-        clearAll.Size = UDim2.new(0.5, -21, 0, 34)
-        clearAll.Position = UDim2.new(0.5, 7, 1, -48)
-        clearAll.BackgroundColor3 = Color3.fromRGB(21, 21, 21)
-        clearAll.BorderSizePixel = 0
-        clearAll.Text = "LIMPAR SELEÇÃO"
-        clearAll.TextColor3 = Color3.fromRGB(220, 220, 220)
-        clearAll.Font = Enum.Font.GothamBold
-        clearAll.TextSize = 10
-        Instance.new("UICorner", clearAll).CornerRadius = UDim.new(0, 4)
-        local function repaintAll()
-            for key, data in pairs(rowButtons) do
-                repaintRow(data.row, data.button, data.status)
-            end
-            refreshBossConfigButtonText()
-        end
-        selectAll.Activated:Connect(function()
-            playClickSound()
-            for _, row in ipairs(rows) do BossSelection[row.key] = true end
-            repaintAll()
-        end)
-        clearAll.Activated:Connect(function()
-            playClickSound()
-            for _, row in ipairs(rows) do BossSelection[row.key] = false end
-            repaintAll()
-        end)
-        local function closeMenu()
-            if gui then gui:Destroy() end
-        end
-        close.Activated:Connect(closeMenu)
-        shade.Activated:Connect(closeMenu)
+        local all=Instance.new("TextButton",panel);all.Size=UDim2.new(.5,-21,0,34);all.Position=UDim2.new(0,14,1,-48);all.BackgroundColor3=Color3.fromRGB(130,24,24);all.BorderSizePixel=0;all.Text="SELECIONAR TODOS";all.TextColor3=Color3.new(1,1,1);all.Font=Enum.Font.GothamBold;all.TextSize=10;Instance.new("UICorner",all).CornerRadius=UDim.new(0,4)
+        local clear=Instance.new("TextButton",panel);clear.Size=UDim2.new(.5,-21,0,34);clear.Position=UDim2.new(.5,7,1,-48);clear.BackgroundColor3=Color3.fromRGB(21,21,21);clear.BorderSizePixel=0;clear.Text="LIMPAR SELEÇÃO";clear.TextColor3=Color3.fromRGB(220,220,220);clear.Font=Enum.Font.GothamBold;clear.TextSize=10;Instance.new("UICorner",clear).CornerRadius=UDim.new(0,4)
+        local function repaintAll()for _,data in pairs(rowButtons)do repaint(data.row,data.button,data.status)end;refreshBossConfigButtonText()end
+        all.Activated:Connect(function()playClickSound();for _,row in ipairs(rows)do selection[row.key]=true end;repaintAll()end)
+        clear.Activated:Connect(function()playClickSound();for _,row in ipairs(rows)do selection[row.key]=false end;repaintAll()end)
+        local function closeMenu()if gui then gui:Destroy()end end;close.Activated:Connect(closeMenu);shade.Activated:Connect(closeMenu)
     end
-    btnBossConfig.Activated:Connect(function()
-        playClickSound()
-        openBossSelectionMenu()
-    end)
+    btnBossConfig.Activated:Connect(function()playClickSound();openBossSelectionMenu(false)end)
+    btnNatalBossConfig.Activated:Connect(function()playClickSound();openBossSelectionMenu(true)end)
     refreshBossConfigButtonText()
     local function setBossFarmEnabled(enabled, mode)
         if enabled and Core.BossReturnPending then bossTeamStatus.Text="Aguardando restaurar o time e treino anteriores.";return false end
         DamageTeam.Enabled=true
         autoFarmActive = enabled
-        if enabled then bossEventMode = mode else bossRuntimeEpoch += 1 end
+        if enabled then bossEventMode = mode else bossRuntimeEpoch += 1;resetBossSelectionSequence() end
         if not enabled then
             btnFarm.Text = "AUTO FARM BOSS: OFF 🔴"
             btnFarm.BackgroundColor3 = Color3.fromRGB(180,30,30)
         end
         BossDamageHudState.AutoBossEnabled = autoFarmActive
+        updateNatalBossButton()
         if autoFarmActive then
             currentOffsetY = 45
             damageCount = 0
@@ -8025,6 +7915,7 @@ end
             return label
         end
         local bossStatus=statusLabel(farmBossScroll,"BossRuntimeStatus")
+        local natalBossStatus=statusLabel(natalScroll,"NatalBossRuntimeStatus")
         local rebirthStatus=statusLabel(farmRebirthScroll,"RebirthRuntimeStatus")
         local trainingStatus=statusLabel(farmForcaScroll,"TrainingRuntimeStatus")
         local function customReady()
@@ -8045,7 +7936,7 @@ end
                 local hum=character and character:FindFirstChildOfClass("Humanoid")
                 local waiting=not hum or hum.Health<=0
                 local message="Desativado"
-                if autoFarmActive and bossEventMode=="Normal"then
+                if autoFarmActive and (bossEventMode=="Normal"or bossEventMode=="Natal")then
                     if waiting then message="Aguardando personagem renascer."
                     elseif bossReturnDeadline then message=bossChestCollected and "Retornando à farm anterior."or"Verificando a recompensa antes do retorno."
                     elseif FarmQuestPaused then message="Aguardando a quest liberar o treino."
@@ -8053,11 +7944,13 @@ end
                     elseif getBossTargetForFarm()then message=DamageTeam.Ready and "Atacando o boss selecionado."or"Preparando o time para atacar o boss."
                     elseif bossCycleInArena then message="Boss derrotado; aguardando o baú."
                     else
-                        local any=false;for _,selected in pairs(BossSelection)do if selected then any=true;break end end
+                        local selection=bossEventMode=="Natal"and NatalBossSelection or BossSelection
+                        local any=false;for _,selected in pairs(selection)do if selected then any=true;break end end
                         message=any and "Aguardando um dos bosses selecionados aparecer."or"Escolha pelo menos um boss nas configurações."
                     end
                 end
                 bossStatus.Text="Status: "..message
+                natalBossStatus.Text="Status: "..message
                 local farming=customRebirthActive or targetRebirthActive or autoRepsActive or autoUnifiedFarmActive or farmOpActive or mainStrengthOpActive
                 local farmMessage="Farm desativada; ative uma função para começar."
                 if farming then
@@ -8083,6 +7976,7 @@ end
     end)()
 
     btnFarm.Activated:Connect(function()toggleBossMode("Normal")end)
+    btnNatalAutoBoss.Activated:Connect(function()toggleBossMode("Natal")end)
     btnTravarLocal.Activated:Connect(function()
         if Core.MasteryRunning then return end
         playClickSound()
@@ -11868,10 +11762,11 @@ end)()
     local rejoinStateFile="Arasaka_Rejoin_State_"..tostring(player.UserId)..".json"
     local function captureRejoinState()
         local bosses={};for name,value in pairs(BossSelection)do bosses[name]=value==true end
+        local natalBosses={};for name,value in pairs(NatalBossSelection)do natalBosses[name]=value==true end
         local char=player.Character;local root=char and char:FindFirstChild("HumanoidRootPart")
         local position=root and {root.CFrame:GetComponents()}or nil
         return {version=1,pending=true,userId=player.UserId,placeId=game.PlaceId,position=position,
-            jobId=tostring(game.JobId),savedAt=os.time(),bosses=bosses,
+            jobId=tostring(game.JobId),savedAt=os.time(),bosses=bosses,natalBosses=natalBosses,
             farms={boss=autoFarmActive,bossMode=bossEventMode,target=targetRebirthActive,
                 targetValue=targetRebirthValue,custom=customRebirthActive,reps=autoRepsActive,
                 unified=autoUnifiedFarmActive,pack=overlordRebirthActive,farmOp=farmOpActive,
@@ -11936,6 +11831,8 @@ end)()
             if root then pcall(function()root.CFrame=CFrame.new(table.unpack(state.position));root.AssemblyLinearVelocity=Vector3.zero;root.AssemblyAngularVelocity=Vector3.zero end)end
         end
         if type(state.bosses)=="table"then for name,value in pairs(state.bosses)do if BossSelection[name]~=nil then BossSelection[name]=value==true end end end
+        if type(state.natalBosses)=="table"then for name,value in pairs(state.natalBosses)do if NatalBossSelection[name]~=nil then NatalBossSelection[name]=value==true end end end
+        refreshBossConfigButtonText()
         farmOpControlledCycle=farms.controlledCycle~=false
         if farms.reps then autoRepsActive=true;btnRepsOnly.Text="MY FORCA: ON";startAutoRepsWorker()end
         if farms.unified then autoUnifiedFarmActive=true;btnUnifiedFarm.Text="FORCA + REBIRTH: ON";startUnifiedFarmWorker()end
